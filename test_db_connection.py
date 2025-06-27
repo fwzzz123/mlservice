@@ -7,11 +7,12 @@ def test_connection():
     connection_params = DevelopmentConfig.get_db_connection_params()
 
     try:
+        print("开始连接")
         conn = ksycopg2.connect(**connection_params)
         print("✅ 数据库连接成功")
         conn.close()
     except Exception as e:
         print("❌ 数据库连接失败:", e)
 
-if __name__ == "__main__":
-    test_connection()
+
+test_connection()

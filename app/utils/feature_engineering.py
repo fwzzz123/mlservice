@@ -75,11 +75,11 @@ def select_features_by_CrossValidation(proto_data, target_col='AOF', n_splits=9)
     mean_mses = np.mean(all_mses, axis=0)
     print(f"答应mean)mses:{mean_mses}")
     print("\n")
-    best_num_features = np.argmin(mean_mses) + 1  # 索引0对应特征数1，所以+1
+    best_num_features = n_features - np.argmin(mean_mses) # 索引0对应特征数1，所以+1
 
     print("="*50)
     print("特征数量与平均MES关系:")
-    for num, mse_val in zip(range(1, n_features+1), mean_mses):
+    for num, mse_val in zip(range(n_features, 1, -1), mean_mses):
         print(f"特征数 {num}: 平均MES = {mse_val:.4f}")
     print(f"\n最佳特征数量: {best_num_features} (最低平均MES = {np.min(mean_mses):.4f})")
 
@@ -96,4 +96,4 @@ def select_features_by_CrossValidation(proto_data, target_col='AOF', n_splits=9)
     for feat in selected_features:
         print(f"- {feat}")
 
-    return best_num_features, selected_features
+    return proto_data[selected_features]

@@ -23,6 +23,7 @@ def predict():
         filename = secure_filename(file.filename)
         temp_path = os.path.join(Config.UPLOAD_TEMP_DIR, filename)
         os.makedirs(Config.UPLOAD_TEMP_DIR, exist_ok=True)
+
         file.save(temp_path)
 
         # 执行预测

@@ -73,8 +73,6 @@ class PredictionService:
             model_bytes = result[0]
             feature_info = result[1]
 
-            model_bytes = result[0]
-
             # === 修复开始 ===
             # 统一转换为字节序列
             if isinstance(model_bytes, memoryview):
@@ -85,6 +83,7 @@ class PredictionService:
             # === 修复结束 ===
 
             return model, feature_info
+
         except Exception as e:
             raise ValueError(f"加载模型失败: {str(e)}")
         finally:
@@ -98,6 +97,7 @@ class PredictionService:
     def validate_features(self, df):
         """验证特征是否完整"""
         missing_features = set(self.required_features) - set(df.columns)
+        print(f"required_features{self.required_features}, columns{df.columns}")
         if missing_features:
             raise ValueError(f"缺少必要特征: {missing_features}")
 
@@ -118,7 +118,9 @@ class PredictionService:
         """执行预测流程"""
         try:
             # 读取文件
+            print(f"文件路径{file_path}")
             df = read_uploaded_file(file_path)
+            print(df)
 
             # 验证特征
             features = self.validate_features(df)

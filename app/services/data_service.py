@@ -11,9 +11,9 @@ def read_uploaded_file(filepath: str) -> pd.DataFrame:
     ext = os.path.splitext(filepath)[1].lower()
 
     if ext == '.csv':
-        return pd.read_csv(filepath)
+        return pd.read_csv(filepath, encoding='utf-8')
     elif ext in ['.xls', '.xlsx']:
-        return pd.read_excel(filepath,encoding='utf-8')
+        return pd.read_excel(filepath)
     else:
         raise ValueError(f"不支持的文件格式: {ext}")
 

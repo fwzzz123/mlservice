@@ -1,4 +1,4 @@
-from flask import Blueprint, request, jsonify
+from flask import Blueprint, jsonify
 from app.services.model_service import ModelService
 import logging
 model_service = ModelService()

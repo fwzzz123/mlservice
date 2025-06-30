@@ -8,6 +8,7 @@ from pathlib import Path
 import pickle
 from psycopg2 import Binary
 from sklearn.svm import SVR
+from sklearn.ensemble import RandomForestRegressor
 
 from app.services.data_service import read_from_database, read_uploaded_file
 
@@ -16,6 +17,8 @@ from datetime import datetime
 from app.models import database
 
 from app.models.ml_models import Trainner
+from app.utils.feature_engineering import select_features_test
+
 
 class ModelService:
     def __init__(self, model_dir='./data/models/'):
@@ -31,19 +34,20 @@ class ModelService:
 
             df = read_from_database('Well_ml')
 
-            null_counts = df.isnull().sum()
-            print("各列空值统计:\n", null_counts)
+            # null_counts = df.isnull().sum()
+            # print("各列空值统计:\n", null_counts)
 
             # 筛选出有空值的列
-            columns_with_null = null_counts[null_counts > 0].index.tolist()
-            if columns_with_null:
-                print(f"以下列包含空值: {columns_with_null}")
+            # columns_with_null = null_counts[null_counts > 0].index.tolist()
+            # if columns_with_null:
+            #     print(f"以下列包含空值: {columns_with_null}")
 
 
             '''
             如果后续需要在这里进行特征筛选，需要将该段复写为一个service,根据要求进行特征赛选
             '''
-            features = df.drop(columns=[target_col])
+            features = select_features_test(df)
+            # features = df.drop(columns=[target_col])
 
             # 检查并处理非数值特征
             """
@@ -136,6 +140,8 @@ class ModelService:
             # 保存最佳模型到本地
             model_path = self.model_dir / f"{model_name}.pkl"
             joblib.dump(model.best_estimator_, model_path)
+
+            model_name = model.best_estimator_.__class__.__name__ + "_model"
 
             # 保存到数据库
             self.save_model_to_db(

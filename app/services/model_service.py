@@ -17,7 +17,7 @@ from datetime import datetime
 from app.models import database
 
 from app.models.ml_models import Trainner
-from app.utils.feature_engineering import select_features_test, select_features_by_CrossValidation
+from app.utils.feature_engineering import select_features_test, select_features_by_CrossValidation,  select_features_by_correlation
 
 
 class ModelService:
@@ -47,7 +47,8 @@ class ModelService:
             如果后续需要在这里进行特征筛选，需要将该段复写为一个service,根据要求进行特征赛选
             '''
             # features = select_features_test(df)
-            features = select_features_by_CrossValidation(df)
+            # features = select_features_by_CrossValidation(df)
+            features = select_features_by_correlation(df)
 
             # 检查并处理非数值特征
             """

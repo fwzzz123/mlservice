@@ -15,9 +15,13 @@ def kingbase_connnection():
     except OperationalError as e:
         # 打印详细错误信息（包含错误码和诊断信息）
         print("连接失败:")
-        print(f"  错误码: {e.pgcode}")
-        print(f"  错误详情: {e.pgerror}")
+        print(f"  错误码: {e.kbcode}")
+        print(f"  错误详情: {e.kberror}")
         print(f"  诊断信息: {e.diag.message_detail}")
+        return False
+    except Exception as e:
+        # 捕获其他可能的异常
+        print(f"发生未知错误: {str(e)}")
         return False
 
 

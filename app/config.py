@@ -23,9 +23,24 @@ class Config:
     DB_NAME = os.getenv('DB_NAME', 'TEST')
     DB_USER = os.getenv('DB_USER', 'SYSTEM')
     DB_PASSWORD = os.getenv('DB_PASSWORD', '654321')
-    DB_HOST = os.getenv('DB_HOST', 'cn-sc-plc-2.ofalias.net')
-    DB_PORT = os.getenv('DB_PORT', '55980')
+    DB_HOST = os.getenv('DB_HOST', 'frp-dog.com')
+    DB_PORT = os.getenv('DB_PORT', '30893')
     DB_TIMEOUT = int(os.getenv('DB_TIMEOUT', 5))
+
+    # 连接redis数据库
+    REDIS_HOST = os.getenv('REDIS_HOST', 'frp-dog.com')
+    REDIS_PORT = os.getenv('REDIS_PORT', '47971')
+    REDIS_PASSWORD = os.getenv('REDIS_PASSWORD', None)
+    REDIS_DB = os.getenv('REDIS_DB', '0')
+
+    @classmethod
+    def get_redis_connection_params(cls):
+        return {
+            "host": cls.REDIS_HOST,
+            "port": cls.REDIS_PORT,
+            "password": cls.REDIS_PASSWORD,
+            "db": cls.REDIS_DB
+        }
 
     @classmethod
     def get_db_connection_params(cls):

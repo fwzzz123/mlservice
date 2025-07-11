@@ -238,17 +238,17 @@ def select_features_by_correlation(proto_data, target_col='AOF',
     for col in X.columns:
         # 皮尔逊相关系数 (线性关系)
 
-        print("---1-----")
+        # print("---1-----")
         pearson_corr, pearson_p = pearsonr(X[col], y)
-        print("---2-----")
+        # print("---2-----")
 
         # 距离相关系数 (非线性关系)
         dcor, dcor_p = permutation_test_distance_corr(X[col], y)
-        print("---3-----")
+        # print("---3-----")
         # 互信息 (非线性关系)
         mi, mi_p = permutation_test_mi(X[col], y)
-        print(f"{col}:obs_mi={mi}")
-        print("---4-----")
+        # print(f"{col}:obs_mi={mi}")
+        # print("---4-----")
 
 
         # 记录特征得分

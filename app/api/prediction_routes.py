@@ -4,7 +4,7 @@ from flask import Blueprint, request, jsonify
 from werkzeug.utils import secure_filename
 import os
 
-from app.services.data_service import isModelExist, model_list
+from app.services.data_service import isModelExist, model_list, get_model_training_data, get_model_metadata
 from app.response import AppResponse
 from app.services.prediction_service import PredictionService
 from app.config import Config
@@ -118,5 +118,42 @@ def get_model_list():
         logging.error(f"获取模型列表失败: {str(e)}")
         print(traceback.format_exc())
         return AppResponse.JsonResponse.error(status="error", msg="服务内部问题"), 500
+
+
+@bp.route('/getModelDetails', methods=['POST'])
+def get_model_details():
+    try:
+        model_name = request.form.get('model_name')
+
+        if not model_name:
+            return AppResponse.JsonResponse.error(status="error", msg="缺少模型名称参数"), 400
+
+        if not isModelExist(model_name):
+            return AppResponse.JsonResponse.error(status="error", msg=f"模型{model_name}不存在"), 400
+
+        # 获取模型元数据
+        metadata = get_model_metadata(model_name)
+
+        # 获取训练数据
+        training_data = get_model_training_data(model_name)
+
+        return AppResponse.JsonResponse.success(
+            status="success",
+            msg="获取模型详情成功",
+            data={
+                "model_metrics": metadata["model_metrics"],
+                "feature_list": metadata["feature_list"],
+                "training_data": training_data
+            }
+        )
+
+    except ValueError as e:
+        logging.error(f"获取模型详情失败: {str(e)}")
+        return AppResponse.JsonResponse.error(status="error", msg=str(e)), 400
+
+    except Exception as e:
+        logging.error(f"请求处理失败: {str(e)}")
+        return AppResponse.JsonResponse.error(status="error", msg="服务内部问题"), 500
+
 
 

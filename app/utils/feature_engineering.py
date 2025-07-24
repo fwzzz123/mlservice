@@ -9,16 +9,14 @@ from scipy.stats import pearsonr
 from sklearn.feature_selection import mutual_info_regression
 
 def select_features_test(proto_features):
-    features = proto_features.drop(columns=['AOF'])
+    features = proto_features.drop(columns=['absolute_open_flow_init'])
     return features
 
 def array_to_dict(arr):
     init_importance = 0
     return {key: init_importance for key in arr}
 
-
-
-def select_features_by_CrossValidation(proto_data, target_col='AOF', n_splits=9):
+def select_features_by_CrossValidation(proto_data, target_col='absolute_open_flow_init', n_splits=9):
     """
     基于交叉验证的特征筛选流程
     :param df: 包含特征和标签的DataFrame
@@ -26,6 +24,7 @@ def select_features_by_CrossValidation(proto_data, target_col='AOF', n_splits=9)
     :return: (最佳特征数量, 筛选后的特征列表)
     """
     # 分离特征和标签
+    print(proto_data)
     X = proto_data.drop(columns=[target_col])
     y = proto_data[target_col]
     # 将特征提取出来用于后续的删除和获取
@@ -120,9 +119,6 @@ def select_features_by_CrossValidation(proto_data, target_col='AOF', n_splits=9)
 
     return proto_data[selected_features]
 
-
-
-
 def distance_correlation(X, Y):
     """
     计算距离相关性系数 (Distance Correlation)
@@ -207,7 +203,7 @@ def permutation_test_mi(x, y, n_permutations=1000):
     return obs_mi, p_value
 
 
-def select_features_by_correlation(proto_data, target_col='AOF',
+def select_features_by_correlation(proto_data, target_col='absolute_open_flow_init',
                                    pearson_threshold=0.3,
                                    dcor_threshold=0.2,
                                    mutual_info_threshold=0.1):
@@ -298,3 +294,93 @@ def select_features_by_correlation(proto_data, target_col='AOF',
 
     return proto_data[list(selected_features)]
 
+def get_db_fields_from_property(prop_list):
+    """
+    将Java类中的属性名列表转换为对应的数据库字段名列表
+
+    参数:
+        prop_list: 包含Java类属性名的列表
+
+    返回:
+        list: 对应的数据库字段名列表，若属性不存在映射则返回原属性名
+    """
+    # Java属性到数据库字段的映射关系
+    prop_to_db = {
+        # 基本信息
+        "wellId": "well_id",
+        "folderName": "folder_name",
+
+        # 产能与类型
+        "capacity": "absolute_open_flow",
+        "wellType": "well_type",
+
+        # 储层基本参数
+        "mudContent": "shale_content",
+        "k": "permeability_effective",
+        "h": "thickness",
+        "phi": "porosity",
+        "effectiveHorizontalLength": "effective_horizontal_length",
+
+        # 流体性质参数
+        "lambdaG": "lambda_g",
+        "lambdaW": "lambda_w",
+        "krg": "permeability_relative_gas",
+        "muG": "viscosity_gas",
+        "bG": "factor_gas_volume",
+        "fGAvg": "factor_gas_compression",
+        "cG": "factor_gas_compression_",
+        "sG": "saturation_gas",
+        "sW": "saturation_water",
+        "hydrocarbonSaturation": "hydrocarbon_saturation",
+
+        # 压力相关参数
+        "pE": "pressure_boundary",
+        "pBH": "pressure_borehole",
+        "dpGdt": "dpg_dt",
+        "dSWdt": "dsw_dt",
+
+        # 半径参数
+        "rE": "radius_border",
+        "rW": "radius_well",
+        "radiusCapillary": "radius_capillary",
+
+        # 其他参数
+        "cUnit": "c_unit",
+        "theta": "theta",
+        "temperature": "temperature",
+
+        # 气体成分
+        "c1Content": "c1_content",
+        "c2Content": "c2_content",
+        "c3Content": "c3_content",
+        "c4PlusContent": "c4plus_content",
+        "co2Content": "co2_content",
+        "n2Content": "n2_content",
+
+        # 测井相关参数
+        "logPorosity": "porosity_log",
+        "logPermeability": "permeability_log",
+        "saturationWaterLog": "saturation_water_log",
+        "saturationGasLog": "saturation_gas_log",
+        "gamma": "gamma",
+        "density": "density",
+        "neutron": "neutron",
+        "vp": "vp",
+        "vs": "vs",
+        "deepResistance": "deep_resistance",
+        "mediumResistance": "medium_resistance",
+        "shallowResistance": "shallow_resistance",
+        "sp": "sp",
+        "caliper": "caliper",
+        "peIndex": "pe_index",
+        "permeability": "permeability",
+        "waterSaturation": "water_saturation",
+        "shaleContentLog": "shale_content_log",
+        "shaleContentExplan": "shale_content_explan",
+        "porosityExplan": "porosity_explan",
+        "waterSaturationExplan": "water_saturation_explan",
+        "permeabilityExplan": "permeability_explan"
+    }
+
+    # 转换输入的属性列表
+    return [prop_to_db.get(prop, prop) for prop in prop_list]

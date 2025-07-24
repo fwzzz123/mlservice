@@ -24,6 +24,7 @@ def read_uploaded_file(filepath: str):
             return None
     except Exception as e:
         raise ValueError(f'读取文件失败: {str(e)}')
+
 def read_from_database(table_name: str = 'Well_ml') -> pd.DataFrame:
     """
     从PostgreSQL数据库读取指定表数据并返回DataFrame
@@ -178,9 +179,116 @@ def delete_model(model_name):
     except Exception as e:
         raise ValueError(f"Failed to delete model: {str(e)}")
 
+def get_model_metadata(model_name: str) -> dict:
+    """获取模型元数据(评估指标和特征列表)
+
+    Args:
+        model_name: 模型名称
+
+    Returns:
+        dict: 包含model_metrics和feature_list的字典
+
+    Raises:
+        ValueError: 如果查询失败或模型不存在
+    """
+    conn = None
+    cursor = None
+    try:
+        conn = kingbase_connection()
+        cursor = conn.cursor()
+
+        cursor.execute("""
+            SELECT model_metrics, feature_list 
+            FROM ml_models 
+            WHERE model_name = %s
+        """, (model_name,))
+        result = cursor.fetchone()
+
+        if not result:
+            raise ValueError(f"模型 {model_name} 不存在")
+
+        return {
+            "model_metrics": result[0] if result[0] else {},
+            "feature_list": result[1] if result[1] else []
+        }
+
+    except Exception as e:
+        raise ValueError(f"获取模型元数据失败: {str(e)}")
+    finally:
+        if cursor:
+            cursor.close()
+        if conn:
+            conn.close()
+
+def get_model_training_data(model_name: str, limit: int = 1000) -> list:
+    """获取模型的训练数据
+
+    Args:
+        model_name: 模型名称
+        limit: 返回数据条数限制
+
+    Returns:
+        list: 训练数据列表(每行一个字典)
+
+    Raises:
+        ValueError: 如果查询失败
+    """
+    conn = None
+    cursor = None
+    try:
+        conn = kingbase_connection()
+        cursor = conn.cursor()
+
+        cursor.execute("""
+            SELECT * 
+            FROM training_data 
+            WHERE model_name = %s
+            LIMIT %s
+        """, (model_name, limit))
+
+        data = cursor.fetchall()
+        # 获取列名
+        col_names = [desc[0] for desc in cursor.description]
+
+        return [dict(zip(col_names, row)) for row in data]
+
+    except Exception as e:
+        raise ValueError(f"获取训练数据失败: {str(e)}")
+    finally:
+        if cursor:
+            cursor.close()
+        if conn:
+            conn.close()
+
+# 获取井数据
+def get_well_info_by_wellId(well_list: list, feature_cols: list)->pd.DataFrame:
+    try:
+
+        conn = kingbase_connection()
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            SELECT *
+            FROM well_info
+            WHERE well_id IN %s
+            """, (tuple(well_list),))
+        data = cursor.fetchall()
+        col_names = [desc[0] for desc in cursor.description]
+
+        df = pd.DataFrame(data, columns=col_names)
+        if feature_cols:
+            df = df[feature_cols]
+        return df
+    except Exception as e:
+        raise ValueError(f"Failed to get well info: {str(e)}")
+    finally:
+        if cursor:
+            cursor.close()
+        if conn:
+            conn.close()
 
 
-
+# Redis数据部分
 def save_to_redis(data: dict, expire_hours: int = 24) -> str:
     """保存训练结果到Redis
 
@@ -196,8 +304,11 @@ def save_to_redis(data: dict, expire_hours: int = 24) -> str:
         token = str(uuid.uuid4())
 
         # 处理二进制数据
-        if 'model' in data and isinstance(data['model'], bytes):
-            data['model'] = base64.b64encode(data['model']).decode('utf-8')
+        if 'model' in data:
+            #
+            for model_type, model in data['model'].items():
+                if isinstance(model, bytes):
+                    data['model'][model_type] = base64.b64encode(model).decode('utf-8')
 
 
         # 设置过期时间
@@ -222,12 +333,14 @@ def get_from_redis(token: str) -> dict:
     try:
         r = redis_connection()
         data = r.get(f"model_train:{token}")
+        # print(data)
         if not data:
             raise ValueError("令牌无效或数据已过期")
         # 解码二进制数据
         data_dict = json.loads(data)
         if 'model' in data_dict:
-            data_dict['model'] = base64.b64decode(data_dict['model'].encode('utf-8'))
+            for model_type, model in data_dict['model'].items():
+                data_dict['model'][model_type] = base64.b64decode(data_dict['model'][model_type].encode('utf-8'))
         return data_dict
     except RedisError as e:
         raise ValueError(f"Redis读取失败: {str(e)}")

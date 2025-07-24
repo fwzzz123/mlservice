@@ -1,5 +1,6 @@
 from flask import Blueprint, request
 
+import app
 from app.utils import database
 from app.response import AppResponse
 from app.services.model_service import ModelService
@@ -9,7 +10,9 @@ import os
 from app.config import Config
 import logging
 import traceback
-from app.services.data_service import isModelExist
+from app.services.data_service import isModelExist, get_well_info_by_wellId
+from app.services.data_service import delete_model
+from app.utils.feature_engineering import select_features_by_correlation, select_features_by_CrossValidation
 
 model_service = ModelService()
 bp = Blueprint('model_routes', __name__)
@@ -28,20 +31,47 @@ def train_model():
             return AppResponse.JsonResponse.error(msg="请求内容必须是JSON格式"), 400
 
         data = request.get_json()
-        # 验证嵌套JSON结构
-        if 'model_params' not in data or not isinstance(data['model_params'], dict):
-            return AppResponse.JsonResponse.error(msg="缺少或格式错误的model_params参数"), 400
+        if 'is_train_by_self' not in data:
+            return AppResponse.JsonResponse.error(msg="缺少或格式错误的is_train_by_self参数"), 400
 
+        if 'model_name' not in data:
+            return AppResponse.JsonResponse.error(msg="缺少或格式错误的model_name参数"), 400
         model_name = data['model_name']
         if isModelExist(model_name):
             return AppResponse.JsonResponse.error(status="error", msg=f"模型{model_name}已经存在，请重新名命"), 400
 
-        # 调用服务层处理
-        result = model_service.train_model(
-            model_name=data['model_name'],
-            is_train_by_self=data['is_train_by_self'],
-            model_params=data['model_params']
-        )
+        if 'well_list' in data:
+            if not isinstance(data['well_list'], list):
+                return AppResponse.JsonResponse.error(msg="well_list参数必须是列表"), 400
+
+        if 'features_list' in data:
+            if not isinstance(data['features_list'], list):
+                return AppResponse.JsonResponse.error(msg="features_list参数必须是列表"), 400
+
+        if data['is_train_by_self'] == 1:
+            # 验证嵌套JSON结构
+            if 'model_params' not in data or not isinstance(data['model_params'], dict):
+                return AppResponse.JsonResponse.error(msg="缺少或格式错误的model_params参数"), 400
+            # 调用服务层处理
+            result = model_service.train_model(
+                model_name=data['model_name'],
+                is_train_by_self=data['is_train_by_self'],
+                model_params=data['model_params'],
+                well_list=data['well_list'],
+                features_list=data['features_list']
+            )
+        else:
+            # 调用服务层处理
+            if 'is_use_grid' not in data:
+                return AppResponse.JsonResponse.error(msg="缺少或格式错误的is_use_grid参数"), 400
+            result = model_service.train_model(
+                model_name=data['model_name'],
+                is_train_by_self=data['is_train_by_self'],
+                model_params=None,
+                is_use_grid=data['is_use_grid'],
+                well_list=data['well_list'],
+                features_list=data['features_list']
+            )
 
         if result['status'] == 'success':
             logging.info(f"Model trained successfully: {result}")
@@ -70,7 +100,7 @@ def retrain_model():
 
         model_name = request.form.get('model_name')
 
-        if not database.isModelExist(model_name=model_name):
+        if not isModelExist(model_name=model_name):
             return AppResponse.JsonResponse.error(msg=f"f模型{model_name}不存在"), 400
 
         filename = secure_filename(file.filename)
@@ -105,10 +135,10 @@ def delete_model():
         if not model_name:
             return AppResponse.JsonResponse.error(msg="没有传入模型名称"), 400
 
-        if not database.isModelExist(model_name=model_name):
+        if not isModelExist(model_name=model_name):
             return AppResponse.JsonResponse.error(msg=f"模型{model_name}不存在"), 400
 
-        result = database.delete_model(model_name)
+        result = delete_model(model_name)
 
         if result:
             return AppResponse.JsonResponse.success(msg=f"模型{model_name}删除成功")
@@ -123,8 +153,14 @@ def confirm_save():
     """确认保存模型API"""
     try:
         token = request.form.get('token')
+        if not token:
+            return AppResponse.JsonResponse.error(msg="没有传入token"), 400
 
-        result = model_service.confirm_save_model(token)
+        model_type = request.form.get('model_type')
+        if not model_type:
+            return AppResponse.JsonResponse.error(msg="没有传入模型类型"), 400
+
+        result = model_service.confirm_save_model(token, model_type)
 
         if result['status'] == 'success':
             return AppResponse.JsonResponse.success(msg=result['msg']), 200
@@ -132,5 +168,28 @@ def confirm_save():
             return AppResponse.JsonResponse.error(msg=result['msg']), 400
     except Exception as e:
         logging.error(f"Error in model confirmation route: {str(e)}")
+        print(traceback.format_exc())
+        return AppResponse.JsonResponse.error(msg=f"服务内部问题"), 500
+
+@bp.route('/selectFeatures', methods=['POST'])
+def select_features():
+    """特征选择API"""
+    try:
+        # 确保请求内容是JSON格式
+        if not request.is_json:
+            return AppResponse.JsonResponse.error(msg="请求内容必须是JSON格式"), 400
+
+        data = request.get_json()
+        well_list = data['well_list']
+        features_list = data['features_list']
+        pro_data = get_well_info_by_wellId(well_list, features_list)
+        if 'well_id' in pro_data.columns:
+            pro_data = pro_data.drop(columns=['well_id'])
+
+        selected_features = select_features_by_CrossValidation(pro_data).columns.tolist()
+
+        return AppResponse.JsonResponse.success(data=selected_features), 200
+    except Exception as e:
+        logging.error(f"Error in feature selection route: {str(e)}")
         print(traceback.format_exc())
         return AppResponse.JsonResponse.error(msg=f"服务内部问题"), 500

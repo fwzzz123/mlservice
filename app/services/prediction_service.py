@@ -22,6 +22,10 @@ class PredictionService:
         self.required_features = None
         self.target_column = None
 
+        # 训练集归一化参数
+        self.stds = None
+        self.means = None
+
 
     def load_model_from_db(self, model_name):
         """从数据库加载模型和特征信息"""
@@ -39,7 +43,7 @@ class PredictionService:
             # 使用更安全的参数化查询
             # 使用"""直接创建sql语句，无需sql.SQL语句，后者甚至会报错，内容是访问了空指针
             query = """
-            SELECT model_binary, feature_list 
+            SELECT model_binary, train_data_info 
             FROM ml_models 
             WHERE model_name = %s
             """
@@ -93,6 +97,15 @@ class PredictionService:
                 # 切片时 尽量使用中间变量去保存切片成果
                 series = pd.to_numeric(df.loc[:, col], errors='coerce').fillna(mean_val)
                 df.loc[:, col] = series
+
+        # 归一化
+
+        for col in self.required_features:
+            if self.stds.get(col):
+                print(f"归一化{col}")
+                df[col] = (df[col] - self.means[col]) / self.stds[col]
+
+        print(df)
 
         return df.values
 
@@ -157,12 +170,16 @@ class PredictionService:
         """动态设置模型名称和版本"""
         try:
             model, feature_info = self.load_model_from_db(model_name)
+            print(feature_info)
             # 原子性更新：所有属性更新成功后再修改实例状态
             self.model = model
             self.feature_info = feature_info
             self.model_name = model_name
-            self.required_features = feature_info.get("features", [])
-            self.target_column = feature_info.get("target", "")
+            self.required_features = feature_info.get("feature_columns", [])
+            self.target_column = feature_info.get("target_column", "")
+            self.stds = feature_info.get("normalization_params", {}).get("stds", {})
+            print(f"方差打印{self.stds}")
+            self.means = feature_info.get("normalization_params", {}).get("means", {})
 
             return True
         except Exception as e:

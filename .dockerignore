@@ -5,3 +5,5 @@ venv/
 *.pyc
 *.log
 .env
+train_test/
+test_data/

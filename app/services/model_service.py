@@ -1,23 +1,20 @@
 import traceback
-
 import pandas as pd
 import pickle
-
-from app.services.data_service import save_to_redis, get_from_redis
+from app.services.data_service import save_to_redis, get_from_redis, isModelExist, get_training_data, \
+    get_well_info_by_wellId
 from app.services.data_service import read_from_database, read_uploaded_file
-
 import json
 from app.utils import database
-
 from app.models.ml_models import Trainner
-from app.utils.feature_engineering import select_features_test
+from app.utils.feature_engineering import select_features_test, get_db_fields_from_property
 
 
 class ModelService:
     def __init__(self):
         pass
 
-    def preprocess_data(self, target_col):
+    def preprocess_data(self, target_col, well_list, features_list):
         """
         预处理训练数据：
         1. 数据获取
@@ -30,10 +27,20 @@ class ModelService:
         """
         try:
             # 数据来源于本地文件
-            # train_data_path = 'D:\\海南项目\\data\\train_test_dropInvaildFeatures.csv'
+            # train_data_path = 'D:\\海南项目\\Code\\Server_model\\mlservice\\data\\train_test_dropInvaildFeatures.xlsx'
+            # train_data_path = "D:\\海南项目\\data\\train2.xlsx"
+            #
             # df = read_uploaded_file(train_data_path)
+            features_list = get_db_fields_from_property(features_list)
+            df = get_well_info_by_wellId(well_list, features_list)
 
-            df = read_from_database('Well_ml')
+            if 'well_id' in df.columns:
+                df = df.drop(columns=['well_id'])
+
+            if '井名' in df.columns:
+                df = df.drop(columns=['井名'])
+
+            # df = read_from_database('Well_ml')
 
             # null_counts = df.isnull().sum()
             # print("各列空值统计:\n", null_counts)
@@ -42,7 +49,6 @@ class ModelService:
             # columns_with_null = null_counts[null_counts > 0].index.tolist()
             # if columns_with_null:
             #     print(f"以下列包含空值: {columns_with_null}")
-
 
             '''
             如果后续需要在这里进行特征筛选，需要将该段复写为一个service,根据要求进行特征赛选
@@ -60,17 +66,40 @@ class ModelService:
                 if not pd.api.types.is_numeric_dtype(features[col]):
                     mean_val = pd.to_numeric(features[col], errors='coerce').mean()
                     features[col] = pd.to_numeric(features[col], errors='coerce').fillna(mean_val)
-            # print(features.columns)
-            X = features.values
-            y = df[target_col].values
 
-            return X, y, features.columns, target_col
+            # 计算归一化参数
+            feature_means = features.mean()
+            feature_stds = features.std()
+
+            # 处理零方差列
+            zero_std_cols = feature_stds[feature_stds == 0].index
+            if len(zero_std_cols) > 0:
+                print(f"发现零方差列: {zero_std_cols}, 将使用1替代标准差进行归一化")
+                feature_stds[zero_std_cols] = 1
+
+            # 归一化处理
+            normalized_features = (features - feature_means) / feature_stds
+
+            X = normalized_features.astype(float).values
+
+            y = df[target_col].astype(float).values
+
+            return {
+                'X': X,
+                'y': y,
+                'feature_columns': features.columns,
+                'target_column': target_col,
+                'normalization_params': {
+                    'means': feature_means.to_dict(),
+                    'stds': feature_stds.to_dict()
+                }
+            }
         except Exception as e:
             # 显示报错路径
 
             raise ValueError(f"Data preprocessing failed: {str(e)}")
 
-    def save_model_to_db(self, model, model_name, feature_columns, target_column, metrics=None,  created_by=None, description=None, X=None, y=None):
+    def save_model_to_db(self, model, model_name, feature_columns, target_column, metrics=None,  created_by=None, description=None, X=None, y=None, model_type=None, normalization_params=None):
         """将模型保存到PostgreSQL数据库"""
         try:
             # 连接数据库
@@ -94,14 +123,21 @@ class ModelService:
                 hyperparams = model.get_params()
                 ml_type = model.__class__.__name__
 
+            # 超参数保存
+            from app.models.ml_models import Trainner
+            params_list = list(Trainner.get_default_params(model_type).keys())
+
+            hyperparams = {key: hyperparams.get(key) for key in params_list}
             # 序列化模型
             model_bytes = pickle.dumps(model_to_save)
 
             train_data_info = {
                 "feature_columns": list(feature_columns),
                 "target_column": target_column,
-                "num_samples": len(X) if X is not None else 0
+                "num_samples": len(X) if X is not None else 0,
+                "normalization_params": normalization_params
             }
+            model_name = model_name
 
             print(f"train_data_info{train_data_info}")
 
@@ -131,38 +167,38 @@ class ModelService:
                 json.dumps(train_data_info)  # 训练数据信息
             ])
 
-            # 插入训练数据
-            insert_sql = """
-            INSERT INTO training_data (
-                model_name,
-                Pressure_Squared, Gas_Recovery_Index,
-                Stratigraphic_Coefficients, Effective_Thickness,
-                Logging_Permeability, Well_Test_Permeability,
-                Formation_Pressure, AOF
-            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
-            """
-
-            # 拼接X和y=>把y加到X的最后一列
-            df = pd.concat([X, y], axis=1)
-            print(f"打印模型保存中的数据DataFrame：\n {df}")
-
-            # 批量插入数据
-            data_to_insert = []
-            for _, row in df.iterrows():
-                data_to_insert.append([
-                    model_name,
-                    row.get('Pressure_Squared'),
-                    row.get('Gas_Recovery_Index'),
-                    row.get('Stratigraphic_Coefficients'),
-                    row.get('Effective_Thickness'),
-                    row.get('Logging_Permeability'),
-                    row.get('Well_Test_Permeability'),
-                    row.get('Formation_Pressure'),
-                    row.get('AOF')
-                ])
-
-            # 使用executemany批量插入提高性能
-            cursor.executemany(insert_sql, data_to_insert)
+            # # 插入训练数据
+            # insert_sql = """
+            # INSERT INTO training_data (
+            #     model_name,
+            #     Pressure_Squared, Gas_Recovery_Index,
+            #     Stratigraphic_Coefficients, Effective_Thickness,
+            #     Logging_Permeability, Well_Test_Permeability,
+            #     Formation_Pressure, AOF
+            # ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+            # """
+            #
+            # # 拼接X和y=>把y加到X的最后一列
+            # df = pd.concat([X, y], axis=1)
+            # print(f"打印模型保存中的数据DataFrame：\n {df}")
+            #
+            # # 批量插入数据
+            # data_to_insert = []
+            # for _, row in df.iterrows():
+            #     data_to_insert.append([
+            #         model_name,
+            #         row.get('Pressure_Squared'),
+            #         row.get('Gas_Recovery_Index'),
+            #         row.get('Stratigraphic_Coefficients'),
+            #         row.get('Effective_Thickness'),
+            #         row.get('Logging_Permeability'),
+            #         row.get('Well_Test_Permeability'),
+            #         row.get('Formation_Pressure'),
+            #         row.get('AOF')
+            #     ])
+            #
+            # # 使用executemany批量插入提高性能
+            # cursor.executemany(insert_sql, data_to_insert)
 
             conn.commit()
             print("提交成功")
@@ -180,13 +216,20 @@ class ModelService:
                 except Exception as e:
                     print(f"Error closing connection: {str(e)}")
 
-    def train_model(self, model_name, is_train_by_self, model_params=None):
+    def train_model(self, model_name, is_train_by_self, model_params=None, is_use_grid=0, well_list=None, features_list=None):
         """训练模型并保存"""
         try:
             # 这里数据处理，会直接返回特征，标签，特征列和标签名称
-            X, y, feature_col, target_col = self.preprocess_data(target_col='AOF')
 
-            trainner = Trainner(X, y, model_name, model_params)
+            # X, y, feature_col, target_col = self.preprocess_data(target_col='AOF')
+            result_preprocess = self.preprocess_data(target_col='absolute_open_flow_init', well_list=well_list, features_list=features_list)
+            X = result_preprocess['X']
+            y = result_preprocess['y']
+            feature_col, target_col = result_preprocess['feature_columns'], result_preprocess['target_column']
+            normalization_params = result_preprocess['normalization_params']
+            # print(X)
+
+            trainner = Trainner(X, y, model_name, model_params, is_use_grid)
             # 这里选择判断模型
             if is_train_by_self == 1:
                 # 用户自定义参数训练
@@ -202,15 +245,16 @@ class ModelService:
             # 保存到数据库
             # 保存到Redis而不是直接存数据库
             save_data = {
-                'model': pickle.dumps(result_model['best_model']),
+                'model': {key: pickle.dumps(value['model']) for key, value in result_model['models_to_save'].items()},
                 'model_name': model_name,
                 'feature_columns': list(feature_col),
                 'target_column': target_col,
-                'metrics': result_model['metrics'],
+                'metrics': {key: value['metrics'] for key, value in result_model['models_to_save'].items()},
                 'created_by': 'user',
                 'description': f"模型{model_name}训练结果",
                 'X': dataFrame_X.to_dict(),
-                'y': dataFrame_y.to_dict()
+                'y': dataFrame_y.to_dict(),
+                'normalization_params': normalization_params
             }
 
             token = save_to_redis(save_data)
@@ -220,35 +264,15 @@ class ModelService:
                 'data': {
                     'token': token,
                     'best_model_type': result_model['best_model_name'],
-                    'best_params': result_model['best_model'].get_params(),
                     'evaluation_results': result_model['evaluation_results']
                 }
             }
-            # self.save_model_to_db(
-            #     model=result_model['best_model'],
-            #     model_name=model_name,
-            #     feature_columns=feature_col,
-            #     target_column=target_col,
-            #     metrics=result_model['metrics'],
-            #     created_by='user',
-            #     description=f"模型{model_name}训练结果"
-            #     , X=dataFrame_X, y=dataFrame_y
-            # )
-            # return {
-            #     'status': 'success',
-            #     'data': {
-            #         'best_model_type': result_model['best_model_name'],
-            #         'best_params': result_model['best_model'].get_params(),
-            #         'evaluation_results': result_model['evaluation_results']
-            #     }
-            # }
         except Exception as e:
             print(traceback.format_exc())
             return {
                 'status': 'error',
                 'msg': "系统内部错误:"+str(e)
             }
-
 
     def get_model_info(self, model_name):
         """获取模型信息和训练数据"""
@@ -316,7 +340,7 @@ class ModelService:
 
             # 获取原来的训练数据
             target_columns = feature_cols + [target_col]
-            old_df = database.get_training_data(model_name, target_columns)
+            old_df = get_training_data(model_name, target_columns)
             print(f"打印查询数据：{old_df}")
 
             # 确保列能对上
@@ -353,12 +377,17 @@ class ModelService:
         except Exception as e:
             raise ValueError(f"Retraining failed: {str(e)}")
 
-
-    def confirm_save_model(self, token: str) -> dict:
+    def confirm_save_model(self, token: str, model_type='RandomForest') -> dict:
         """从Redis获取数据并保存到正式数据库"""
         try:
             # 从Redis获取数据
             data = get_from_redis(token)
+            model_name = data['model_name']
+            if isModelExist(model_name):
+                return {
+                    'status': 'error',
+                    'msg': f"模型{model_name}已经保存"
+                }
 
             # 恢复数据格式
             X = pd.DataFrame.from_dict(data['X'])
@@ -366,15 +395,17 @@ class ModelService:
 
             # 保存到数据库
             self.save_model_to_db(
-                model=pickle.loads(data['model']),
+                model=pickle.loads(data['model'][model_type]),
                 model_name=data['model_name'],
                 feature_columns=data['feature_columns'],
                 target_column=data['target_column'],
-                metrics=data['metrics'],
+                metrics=data['metrics'][model_type],
                 created_by=data['created_by'],
                 description=data['description'],
                 X=X,
-                y=y
+                y=y,
+                model_type=model_type,
+                normalization_params=data['normalization_params']
             )
 
             return {
@@ -382,7 +413,4 @@ class ModelService:
                 'msg': f"模型{data['model_name']}已成功保存"
             }
         except Exception as e:
-            return {
-                'status': 'error',
-                'msg': f"保存失败: {str(e)}"
-            }
+            raise ValueError(f"保存失败: {str(e)}")

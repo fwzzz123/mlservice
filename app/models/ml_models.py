@@ -17,15 +17,13 @@ class Trainner:
     def train_with_user_params(self):
         """使用用户提供的参数训练模型"""
 
-        X = self.X
-        y = self.y
+        # 划分测试集 和 训练集
+        X_train, X_test, y_train, y_test = train_test_split(self.X, self.y, test_size=0.2, random_state=42)
+        X = X_train
+        y = y_train
+
         model_name = self.model_name
         model_params = self.params
-
-        # 随机获取X的20%的数据,并获得对应的y,通过随机获得索引来实现
-        X_index = np.random.choice(len(X), int(len(X) * 0.2), replace=False)
-        X_res = X[X_index]
-        y_res = y[X_index]
 
         models_to_train = []
         models_to_save = {}
@@ -85,6 +83,9 @@ class Trainner:
             model.fit(X, y)
             score = model.score(X, y)  # R2 score
             mse = mean_squared_error(y, model.predict(X))
+            # 测试集评分
+            score_test = model.score(X_test, y_test)
+            mse_test = mean_squared_error(y_test, model.predict(X_test))
 
             # 获取模型对应的参数设置
             params_list = list(self.get_default_params(name).keys())
@@ -95,16 +96,20 @@ class Trainner:
                 'model_name': name,
                 'r2_score': score,
                 'mse': mse,
+                'mse_test': mse_test,
+                'r2_score_test': score_test,
                 'params': result_params,
-                'pre_data': model.predict(X_res).tolist(),
-                'true_data': y_res.tolist()
+                'pre_data': model.predict(X_test).tolist(),
+                'true_data': y_test.tolist()
             }
 
             models_to_save[name] = {
                 'model': model,
                 'metrics': {
                     'r2_score': score,
-                    'mse': mse
+                    'test_r2': score_test,
+                    'mse': mse,
+                    'test_mse': mse_test
                 }
             }
 
@@ -179,7 +184,9 @@ class Trainner:
                     'model': model,
                     'metrics': {
                         'r2_score': score,
-                        'mse': mse
+                        'test_r2': score_test,
+                        'mse': mse,
+                        'test_mse': mse_test
                     }
                 }
 
@@ -276,7 +283,9 @@ class Trainner:
                     'model': model,
                     'metrics': {
                         'r2_score': score,
-                        'mse': mse
+                        'test_r2': score_test,
+                        'mse': mse,
+                        'test_mse': mse_test
                     }
                 }
 
@@ -298,31 +307,27 @@ class Trainner:
                 'alpha': [0.01, 0.1, 1.0, 10.0],
                 'solver': ['auto'],
                 'max_iter': [1000, 2000, 5000],
-                'tol': [1e-3, 1e-4, 1e-5],
             }
         elif model_name == 'RandomForest':
             return {
-                'n_estimators': [100, 200, 300],
-                'max_depth': [10, 20, 30],
-                'min_samples_split': [2, 5, 10],
-                'min_samples_leaf': [1, 2, 4]
-                # 'max_features': ['sqrt', 'log2']
+                'n_estimators': [50, 100, 150],
+                'max_depth': [5, 10, 30],
+                'min_samples_split': [2, 5],
+                'min_samples_leaf': [1, 2]
             }
         elif model_name == 'XGBoost':
             return {
-                'n_estimators': [50, 100, 150],
+                'n_estimators': [200],
                 'learning_rate': [0.01, 0.1, 0.2],
                 'max_depth': [3, 5, 7],
-                'min_child_weight': [1, 3, 5],
-                'gamma': [0, 0.1, 0.2],
-                'subsample': [0.8, 0.9, 1.0]
+                'gamma': [0.1, 0.2],
+                'subsample': [0.6, 0.8, 1.0]
                 # 'colsample_bytree': [0.8, 0.9, 1.0]
             }
         elif model_name == 'Linear':
             return {
                 # 定义SGDRegressor的参数网格
                 'max_iter': [1000, 1500, 2000],
-                'tol': [1e-3, 1e-4, 1e-5],
                 'eta0': [0.01, 0.1, 0.2],
                 'learning_rate': ['constant']
             }

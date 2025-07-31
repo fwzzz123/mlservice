@@ -18,35 +18,31 @@ bp = Blueprint('prediction', __name__)
 def predict():
     """预测API"""
     try:
-        if 'file' not in request.files:
-            return AppResponse.JsonResponse.error(status="error", msg="请上传CSV或Excel文件"), 400
+        data = request.get_json()
 
-        file = request.files['file']
-        if file.filename == '':
-            return AppResponse.JsonResponse.error(msg="未选择文件"), 400
+        if "well_list" not in data:
+            return AppResponse.JsonResponse.error(status="error", msg='井列表不能为空'), 400
 
-        model_name = request.form.get('model_name')
+        if "model_name" not in data:
+            return AppResponse.JsonResponse.error(status="error", msg='模型名称不能为空'), 400
 
+        if "pre_name" not in data:
+            return AppResponse.JsonResponse.error(status="error", msg='预测名称不能为空'), 400
+
+        well_list = data['well_list']
+        model_name = data['model_name']
         if not isModelExist(model_name):
             return AppResponse.JsonResponse.error(status="error", msg=f"模型{model_name}不存在"), 400
+        pre_name = data['pre_name']
+
 
         # 将纯如模型设置为使用模型
         # 获取模型参数
         prediction_service = PredictionService()
         prediction_service.set_model(model_name)
 
-        # 保存临时文件
-        filename = secure_filename(file.filename)
-        temp_path = os.path.join(Config.UPLOAD_TEMP_DIR, filename)
-        os.makedirs(Config.UPLOAD_TEMP_DIR, exist_ok=True)
-
-        file.save(temp_path)
-
         # 执行预测 需要传入参数来设置模型名称和版本
-        result = prediction_service.predict(temp_path)
-
-        # 清理临时文件
-        os.remove(temp_path)
+        result = prediction_service.predict(well_list, pre_name)
 
         if result['status'] == 'success':
             return AppResponse.JsonResponse.success(status="success", msg="预测成功", data=result['data']), 200
@@ -84,14 +80,14 @@ def getTrainFeatures():
 def export_prediction():
     """导出预测结果API"""
     try:
-        prediction_id = request.form.get('prediction_id')
-        if not prediction_id:
-            # jsonify({"error": "缺少预测ID参数"}), 400
-            return AppResponse.JsonResponse.error(status="error", msg="缺少预测ID参数"), 400
+        pre_name = request.form.get('pre_name')
+        print(pre_name)
+        if not pre_name:
+            return AppResponse.JsonResponse.error(status="error", msg="缺少预测名称参数"), 400
 
         # 获取Excel文件流
         prediction_service = PredictionService()
-        result = prediction_service.export_prediction_result(prediction_id)
+        result = prediction_service.export_prediction_result(pre_name)
 
         if result['status'] == 'error':
             return AppResponse.JsonResponse.success(status="error", msg=result['msg']), 400
@@ -100,7 +96,10 @@ def export_prediction():
             excel_stream = result['data']
             response = make_response(excel_stream.getvalue())
             response.headers['Content-Type'] = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-            response.headers['Content-Disposition'] = f'attachment; filename=prediction_{prediction_id}.xlsx'
+            # 对文件名进行URL编码以避免latin-1编码错误
+            from urllib.parse import quote
+            filename = f'prediction_{pre_name}.xlsx'
+            response.headers['Content-Disposition'] = f'attachment; filename*=UTF-8\'\'{quote(filename)}'
             return response
 
     except Exception as e:
@@ -134,16 +133,14 @@ def get_model_details():
         # 获取模型元数据
         metadata = get_model_metadata(model_name)
 
-        # 获取训练数据
-        training_data = get_model_training_data(model_name)
-
         return AppResponse.JsonResponse.success(
             status="success",
             msg="获取模型详情成功",
             data={
                 "model_metrics": metadata["model_metrics"],
-                "feature_list": metadata["feature_list"],
-                "training_data": training_data
+                "feature_list": metadata["initial_features"],
+                "target": metadata["target"],
+                "hyperparameters": metadata["hyperparameters"]
             }
         )
 

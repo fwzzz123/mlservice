@@ -1,7 +1,15 @@
 import numpy as np
-from skimage.metrics import mean_squared_error
+import pandas as pd
 from sklearn.ensemble import RandomForestRegressor
 from sklearn.model_selection import KFold
+from sklearn.metrics import mean_squared_error
+
+import scipy.spatial
+from scipy.stats import pearsonr
+from sklearn.feature_selection import mutual_info_regression, SelectFromModel
+
+from app.config import DevelopmentConfig
+
 
 def array_to_dict(arr):
     init_importance = 0
@@ -109,3 +117,248 @@ def select_features_by_CrossValidation(proto_data, target_col='absolute_open_flo
         print(f"- {feat}")
 
     return proto_data[selected_features]
+
+def feature_selection(X, y, n_features=None):
+    """特征选择"""
+    if n_features is None:
+        n_features = min(5, X.shape[1])  # 默认选择10个特征或全部特征
+
+    # 使用随机森林的特征重要性进行选择
+    selector = SelectFromModel(
+        RandomForestRegressor(n_estimators=100, random_state=42),
+        max_features=n_features
+    )
+    selector.fit(X, y)
+
+    # 获取所选特征
+    selected_features = X.columns[selector.get_support()]
+    print("选择的特征:")
+    for feature in selected_features:
+        print(f"- {feature}")
+
+    # 应用特征选择
+    X_selected = selector.transform(X)
+    X_selected_df = pd.DataFrame(X_selected, columns=selected_features)
+
+    return X_selected_df
+
+def distance_correlation(X, Y):
+    """
+    计算距离相关性系数 (Distance Correlation)
+    :param X: 特征值数组
+    :param Y: 标签值数组
+    :return: 距离相关性系数
+    """
+    X = np.asarray(X)
+    Y = np.asarray(Y)
+
+    # 计算距离矩阵
+    def _centered_distance(x):
+        x = scipy.spatial.distance.pdist(x[:, np.newaxis])
+        x = scipy.spatial.distance.squareform(x)
+        mean_row = np.mean(x, axis=1)
+        mean_col = np.mean(x, axis=0)
+        mean_all = np.mean(x)
+        return x - mean_row[:, np.newaxis] - mean_col + mean_all
+
+    centered_X = _centered_distance(X)
+    centered_Y = _centered_distance(Y)
+
+    # 计算距离协方差和方差
+    dcov_XY = np.sqrt(np.mean(centered_X * centered_Y))
+    dcov_XX = np.sqrt(np.mean(centered_X * centered_X))
+    dcov_YY = np.sqrt(np.mean(centered_Y * centered_Y))
+
+    return dcov_XY / np.sqrt(dcov_XX * dcov_YY)
+
+def permutation_test_distance_corr(x, y, n_permutations=1000):
+    # 计算观测距离相关系数
+    obs_dcor = distance_correlation(x, y)
+
+    # 执行置换检验
+    perm_dcor_values = np.zeros(n_permutations)
+    for i in range(n_permutations):
+        y_perm = np.random.permutation(y)
+        perm_dcor = distance_correlation(x, y_perm)
+        perm_dcor_values[i] = perm_dcor
+
+    # 计算p值
+    p_value = np.mean(perm_dcor_values >= obs_dcor)
+    return obs_dcor, p_value
+
+def normalized_mi(x, y):
+    # 计算原始互信息
+    mi = mutual_info_regression(x, y)[0]
+
+    # 估计熵（使用k-NN方法，可替换为其他熵估计器）
+    def entropy(z):
+        n_samples = len(z)
+        # 计算最近邻距离
+        distances = np.sort(np.abs(z - z[:, np.newaxis]), axis=1)[:, 1]
+        # 熵估计公式（基于k-NN）
+        h = np.mean(np.log(n_samples * distances + np.finfo(float).eps))
+        return h
+
+    h_x = entropy(x)
+    h_y = entropy(y)
+
+    # 归一化
+    return mi / min(h_x, h_y) if min(h_x, h_y) > 0 else 0
+
+def permutation_test_mi(x, y, n_permutations=1000):
+    # 计算观测互信息（需reshape为二维数组）
+    x = x.to_numpy()
+    y = y.to_numpy()
+    obs_mi = normalized_mi(x.reshape(-1, 1), y)
+
+
+    # 执行置换检验
+    perm_mi_values = np.zeros(n_permutations)
+    for i in range(n_permutations):
+        y_perm = np.random.permutation(y)
+        perm_mi = normalized_mi(x.reshape(-1, 1), y_perm)
+        perm_mi_values[i] = perm_mi
+
+    # 计算p值
+    p_value = np.mean(perm_mi_values >= obs_mi)
+    return obs_mi, p_value
+
+
+def select_features_by_correlation(proto_data, target_col=None,
+                                   pearson_threshold=0.3,
+                                   dcor_threshold=0.2,
+                                   mutual_info_threshold=0.1):
+    """
+    基于多维度相关性的特征筛选
+    :param proto_data: 原始数据(包含特征和标签)
+    :param target_col: 目标列名
+    :param pearson_threshold: 皮尔逊相关系数阈值
+    :param dcor_threshold: 距离相关系数阈值
+    :param mutual_info_threshold: 互信息阈值
+    :return: 筛选后的特征DataFrame
+    """
+
+    target_col = 'absolute_open_flow_init'
+    # 数据预处理 - 遵循项目规范
+    if proto_data.isnull().values.any():
+        proto_data = proto_data.fillna(proto_data.mean())
+
+    # 分离特征和标签
+    X = proto_data.drop(columns=[target_col])
+    y = proto_data[target_col]
+
+    # 初始化结果存储
+    selected_features = set()
+    feature_scores = []
+
+
+    i = 0
+    # 计算各特征的相关性指标
+    for col in X.columns:
+        i = i + 1
+        print(f"正在计算特征{col}的相关性指标...{i}/{len(X.columns.tolist())}")
+        # 皮尔逊相关系数 (线性关系)
+        pearson_corr, pearson_p = pearsonr(X[col], y)
+        # 距离相关系数 (非线性关系)
+        dcor, dcor_p = permutation_test_distance_corr(X[col], y)
+        # 互信息 (非线性关系)
+        mi, mi_p = permutation_test_mi(X[col], y)
+
+
+        # 记录特征得分
+        feature_scores.append({
+            'feature': col,
+            'pearson': [abs(pearson_corr), pearson_p],
+            'dcor': [dcor, dcor_p],
+            'mutual_info': [mi, mi_p],
+            'combined_score': (abs(pearson_corr) + dcor + mi) / 3
+        })
+
+
+        # 满足任一条件即可入选
+        if ((abs(pearson_corr) >= pearson_threshold and pearson_p < 0.05) or
+                (dcor >= dcor_threshold and dcor_p < 0.05) or
+                (mi >= mutual_info_threshold and mi_p < 0.05)):
+            selected_features.add(col)
+
+
+    # 打印特征评分详情
+    print("\n特征相关性评分:")
+    for score in sorted(feature_scores, key=lambda x: -x['combined_score']):
+        print(f"{score['feature']}: pearson={score['pearson'][0]:.3f}, "
+              f"dcor={score['dcor'][0]:.3f}, mi={score['mutual_info'][0]:.3f}, "
+              f"combined={score['combined_score']:.3f}")
+
+    # 如果没有特征满足阈值，选择综合评分最高的3个特征
+    if not selected_features:
+        # 计算所有特征的综合得分均值
+        mean_score = sum(f['combined_score'] for f in feature_scores) / len(feature_scores)
+
+        # 选择综合评分大于均值的特征
+        top_features = [f for f in feature_scores if f['combined_score'] > mean_score]
+
+        if top_features:
+            selected_features = {f['feature'] for f in top_features}
+            print(f"\n警告: 没有特征满足阈值条件，自动选择综合评分大于均值({mean_score:.4f})的特征")
+        else:
+            # 如果没有特征大于均值，则选择评分最高的一个特征
+            top_features = sorted(feature_scores, key=lambda x: -x['combined_score'])[:1]
+            selected_features = {f['feature'] for f in top_features}
+            print(f"\n警告: 没有特征满足阈值条件，且所有特征评分均低于均值({mean_score:.4f})，选择评分最高的1个特征")
+
+    print("\n最终筛选特征:")
+    for feat in selected_features:
+        print(f"- {feat}")
+
+    return proto_data[list(selected_features)]
+
+
+
+def feature_engineering(X):
+    """特征工程"""
+    # 保存原始特征名
+    feature_names = X.columns.tolist()
+    X_transformed = X.copy()
+
+    # 创建一个列表来存储所有新特征
+    new_features_list = []
+
+    # 1. 对数变换 (适用于偏斜分布)
+    log_features = {}
+    for col in X.columns:
+        # 确保数据为正
+        if X[col].min() > 0:
+            log_features[f'log_{col}'] = np.log(X[col])
+
+    if log_features:
+        new_features_list.append(pd.DataFrame(log_features, index=X.index))
+
+    # 2. 特征平方和立方（捕捉非线性关系）
+    power_features = {}
+    for col in feature_names:
+        power_features[f'{col}^2'] = X[col] ** 2
+    new_features_list.append(pd.DataFrame(power_features, index=X.index))
+
+    # 3. 特征比率（如有物理意义）
+    ratio_features = {}
+    for i, col1 in enumerate(feature_names):
+        for col2 in feature_names[i + 1:]:
+            if col1 in X.columns and col2 in X.columns:
+                # 添加比率特征，防止除以零时用一个小的epsilon
+                ratio_features[f'{col1}/{col2}'] = X[col1] / (X[col2] + 1e-10)
+    if ratio_features:
+        new_features_list.append(pd.DataFrame(ratio_features, index=X.index))
+
+    # 4. 交互项（特征组合）
+    interaction_features = {}
+    for i, col1 in enumerate(feature_names):
+        for col2 in feature_names[i + 1:]:
+            interaction_features[f'{col1}*{col2}'] = X[col1] * X[col2]
+    new_features_list.append(pd.DataFrame(interaction_features, index=X.index))
+
+    # 一次性连接所有新特征
+    if new_features_list:
+        X_transformed = pd.concat([X_transformed] + new_features_list, axis=1)
+
+    print(f"特征工程后的特征数: {X_transformed.shape[1]}")
+    return X_transformed

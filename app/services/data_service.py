@@ -2,6 +2,7 @@
 
 import os
 
+from app.config import DevelopmentConfig
 from app.utils import database
 from app.utils.database import kingbase_connection, redis_connection
 import base64
@@ -149,11 +150,16 @@ def model_list():
         conn = kingbase_connection()
         cursor = conn.cursor()
         sql = """
-        SELECT model_name
+        SELECT model_name, algorithm_type
         FROM ml_models
         """
         cursor.execute(sql)
-        model_list = [row[0] for row in cursor.fetchall()]
+        model_list = {}
+        for model_name, algorithm_type in cursor.fetchall():
+            if algorithm_type not in model_list:
+                model_list[algorithm_type] = [model_name]
+            else:
+                model_list[algorithm_type].append(model_name)
         return model_list
     except Exception as e:
         raise ValueError(f"Failed to get model list: {str(e)}")
@@ -198,7 +204,7 @@ def get_model_metadata(model_name: str) -> dict:
         cursor = conn.cursor()
 
         cursor.execute("""
-            SELECT model_metrics, feature_list 
+            SELECT model_metrics, hyperparameters, train_data_info
             FROM ml_models 
             WHERE model_name = %s
         """, (model_name,))
@@ -209,7 +215,10 @@ def get_model_metadata(model_name: str) -> dict:
 
         return {
             "model_metrics": result[0] if result[0] else {},
-            "feature_list": result[1] if result[1] else []
+            "target": DevelopmentConfig.get_target_col(),
+            "initial_features": result[2]["initial_features"] if result[2] else [],
+            "hyperparameters": result[1] if result[1] else {},
+            "feature_list": result[2]["feature_columns"] if result[2] else [],
         }
 
     except Exception as e:
@@ -263,29 +272,35 @@ def get_model_training_data(model_name: str, limit: int = 1000) -> list:
 # 获取井数据
 def get_well_info_by_wellId(well_list: list, feature_cols: list)->pd.DataFrame:
     try:
+        import requests
+        import json
 
-        conn = kingbase_connection()
-        cursor = conn.cursor()
-        cursor.execute(
-            """
-            SELECT *
-            FROM well_info
-            WHERE well_id IN %s
-            """, (tuple(well_list),))
-        data = cursor.fetchall()
-        col_names = [desc[0] for desc in cursor.description]
+        # 调用Java API获取井信息
+        api_url = "https://frp-dog.com:49299/well/getWellInfoListByWellNames"
 
-        df = pd.DataFrame(data, columns=col_names)
+        # 发送POST请求，将井名列表作为请求体发送
+        response = requests.post(
+            api_url,
+            json=well_list,
+            headers={'Content-Type': 'application/json'},
+            timeout=1000,
+            verify=False
+        )
+        response.raise_for_status()
+
+        # 解析返回的JSON数据
+        well_data = response.json()
+
+        # 将数据转换为DataFrame
+        df = pd.DataFrame(well_data)
+
+        # 如果指定了特征列，则只返回这些列
         if feature_cols:
             df = df[feature_cols]
+
         return df
     except Exception as e:
         raise ValueError(f"Failed to get well info: {str(e)}")
-    finally:
-        if cursor:
-            cursor.close()
-        if conn:
-            conn.close()
 
 
 # Redis数据部分
@@ -361,3 +376,20 @@ def clean_expired_redis_data():
                     r.delete(key)
     except RedisError as e:
         print(f"清理Redis过期数据失败: {str(e)}")
+
+def is_token_expired(token: str) -> bool:
+    """检查Redis中的token是否过期
+
+    Args:
+        token: 保存时生成的令牌
+
+    Returns:
+        bool: True表示已过期，False表示未过期
+    """
+    try:
+        r = redis_connection()
+        data = r.get(f"model_train:{token}")
+        return data is None
+    except RedisError:
+        # 如果Redis连接出错，默认认为已过期
+        return True

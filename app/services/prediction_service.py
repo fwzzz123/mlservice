@@ -2,6 +2,7 @@ import pandas as pd
 
 import pickle
 
+from app.services import data_service
 from app.services.data_service import read_uploaded_file
 from app.utils import database
 
@@ -9,6 +10,7 @@ import json
 
 from io import BytesIO
 
+from app.utils.feature_engineering import get_property_from_db_fields, get_db_fields_from_property, feature_enhancement
 
 
 class PredictionService:
@@ -21,6 +23,7 @@ class PredictionService:
         # 设置必要的特征
         self.required_features = None
         self.target_column = None
+        self.en_features = None
 
         # 训练集归一化参数
         self.stds = None
@@ -79,18 +82,29 @@ class PredictionService:
 
     def validate_features(self, df):
         """验证特征是否完整"""
-        missing_features = set(self.required_features) - set(df.columns)
-        print(f"required_features{self.required_features}, columns{df.columns}")
-        if missing_features:
-            # raise ValueError(f"缺少必要特征: {missing_features}")
+        # 判断df的列是否存在空值,如果有则获取所在列的名称,并组成列表
+        missing_cols = None
+        if df.isnull().values.any():
+            missing_cols = [col for col in df.columns if df[col].isnull().values.any()]
+            # 转化为中文
+            missing_cols = get_property_from_db_fields(missing_cols)
+
+
+
+        # 如果这里返回的是字典，则说明有缺失特征，返回错误信息
+        if missing_cols:
             return {
                 'status': 'error',
-                'msg': f"缺少该模型的必要特征{missing_features}",
-                'data': None
+                'data': None,
+                'msg': f'以下特征列存在空值:{missing_cols}'
             }
 
+        # 把特征换成统一的中文
+        df.columns = get_property_from_db_fields(df.columns)
+
+        df = df.astype('float')
+
         # 将数据转化为有效数据，比如字符串转化为数值
-        df = df[self.required_features]
         for col in df.columns:
             if not pd.api.types.is_numeric_dtype(df[col]):
                 mean_val = pd.to_numeric(df[col], errors='coerce').mean()
@@ -98,30 +112,35 @@ class PredictionService:
                 series = pd.to_numeric(df.loc[:, col], errors='coerce').fillna(mean_val)
                 df.loc[:, col] = series
 
-        # 归一化
 
-        for col in self.required_features:
+        # 特征加强f
+        X_en = feature_enhancement(df)
+        df = X_en[self.en_features]
+
+        # 归一化
+        # print(f"归一化前{df}")
+        for col in self.en_features:
             if self.stds.get(col):
-                print(f"归一化{col}")
                 df[col] = (df[col] - self.means[col]) / self.stds[col]
 
-        print(df)
+        # print(f"归一化后{df}")
 
         return df.values
 
-    def predict(self, file_path):
+    def predict(self, well_list, pre_name):
         """执行预测流程"""
         try:
             # 采用文件读取的方式获取需要预测的值
-            print(f"文件路径{file_path}")
-            df = read_uploaded_file(file_path)
-            print(df)
+            initial_features_transformed = get_db_fields_from_property(self.required_features)
+            df = data_service.get_well_info_by_wellId(well_list=well_list, feature_cols=initial_features_transformed)
+            print(f"df1:{df}")
 
-            # 验证特征
             features = self.validate_features(df)
-            # 如果这里返回的是字典，则说明有缺失特征，返回错误信息
+            # 判断features是不是字典
             if isinstance(features, dict):
                 return features
+            print(f"df2:{df}")
+
 
             # 预测
             predictions = self.model.predict(features)
@@ -130,12 +149,16 @@ class PredictionService:
             result_df = df.copy()
             result_df[self.target_column] = predictions
 
+            # print("井名")
+            # print(result_df)
+
             # 只保留模型使用的特征和预测结果
             result_columns = self.required_features + [self.target_column]
             result_df = result_df[result_columns]
+            result_df["井名"] = well_list
 
             # 保存在数据库中
-            prediction_id = self.save_prediction_to_db(result_df)
+            self.save_prediction_to_db(result_df, pre_name)
 
             # 另外修改目前代码，使得预测返回给前端的数据只有20条，如果本来就没有20条，则有多少返回多少
             if len(result_df) > 20:
@@ -143,7 +166,7 @@ class PredictionService:
 
             data = {
                 'predictions_data': result_df.to_dict(orient='records'),
-                'prediction_id': prediction_id
+                'pre_name': pre_name
             }
 
             return {
@@ -175,11 +198,13 @@ class PredictionService:
             self.model = model
             self.feature_info = feature_info
             self.model_name = model_name
-            self.required_features = feature_info.get("feature_columns", [])
+            self.required_features = feature_info.get("initial_features", [])
+            self.en_features = feature_info.get("feature_columns", [])
+
             self.target_column = feature_info.get("target_column", "")
-            self.stds = feature_info.get("normalization_params", {}).get("stds", {})
+            self.stds = feature_info.get("normalization_params").get("stds")
             print(f"方差打印{self.stds}")
-            self.means = feature_info.get("normalization_params", {}).get("means", {})
+            self.means = feature_info.get("normalization_params").get("means")
 
             return True
         except Exception as e:
@@ -201,7 +226,7 @@ class PredictionService:
             return {}
 
 
-    def save_prediction_to_db(self, result_df):
+    def save_prediction_to_db(self, result_df, pre_name):
         """将预测结果保存到数据库"""
         try:
             conn = database.kingbase_connection()
@@ -212,20 +237,21 @@ class PredictionService:
 
             query = """
             INSERT INTO prediction_results (
+                pre_name,
                 model_name, 
                 prediction_data
-            ) VALUES (%s, %s)
+            ) VALUES (%s, %s, %s)
             RETURNING id
             """
 
             cursor.execute(query, (
+                pre_name,
                 self.model_name,
                 json.dumps(prediction_data)
             ))
 
-            inserted_id = cursor.fetchone()[0]
             conn.commit()
-            return inserted_id
+            return True
         except Exception as e:
             # 按照数据库异常处理规范记录详细错误信息
             raise ValueError(f"预测结果保存在数据库保存失败: {str(e)}")
@@ -237,7 +263,7 @@ class PredictionService:
                 except Exception as e:
                     print(f"关闭数据库连接时出错: {str(e)}")
 
-    def export_prediction_result(self, prediction_id):
+    def export_prediction_result(self, pre_name):
         """导出预测结果到Excel"""
         try:
             conn = database.kingbase_connection()
@@ -246,21 +272,20 @@ class PredictionService:
             query = """
             SELECT model_name, prediction_time, prediction_data
             FROM prediction_results
-            WHERE id = %s
+            WHERE pre_name = %s
             """
 
-            cursor.execute(query, (prediction_id,))
+            cursor.execute(query, (pre_name,))
             result = cursor.fetchone()
 
             if not result:
                 return {
                     'status': 'error',
-                    'msg': f'ID为{prediction_id}预测结果不存在'
+                    'msg': f'名称为{pre_name}预测结果不存在'
                 }
 
             model_name, prediction_time, prediction_data = result
-
-
+            print(prediction_data)
 
             # 处理时区问题：转换为无时区的时间字符串
             if prediction_time.tzinfo is not None:

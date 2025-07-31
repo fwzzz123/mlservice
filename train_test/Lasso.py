@@ -8,39 +8,11 @@ from sklearn.feature_selection import SelectKBest, f_regression
 from sklearn.pipeline import Pipeline
 from sklearn.base import BaseEstimator, TransformerMixin
 from sklearn.model_selection import StratifiedShuffleSplit
-
-# 自定义特征工程转换器
-class FeatureEngineering(BaseEstimator, TransformerMixin):
-    def __init__(self, interaction_only=True):
-        self.interaction_only = interaction_only
-        self.poly = None
-        self.selected_features = None
-
-    def fit(self, X, y=None):
-        # 创建多项式特征
-        self.poly = PolynomialFeatures(degree=2, interaction_only=self.interaction_only, include_bias=False)
-        X_poly = self.poly.fit_transform(X)
-
-        # 特征选择
-        selector = SelectKBest(score_func=f_regression, k=min(10, X_poly.shape[1]))
-        selector.fit(X_poly, y)
-        self.selected_features = selector.get_support()
-
-        return self
-
-    def transform(self, X):
-        # 应用多项式转换
-        X_poly = self.poly.transform(X)
-
-        # 选择特征
-        return X_poly[:, self.selected_features]
-
-    def get_feature_names(self, input_features):
-        poly_names = self.poly.get_feature_names_out(input_features)
-        return poly_names[self.selected_features]
+from util import select_features_by_CrossValidation, feature_selection, feature_engineering
+from app.utils.feature_engineering import select_features_by_correlation
 
 # 1. 数据加载与探索性分析
-df = pd.read_excel("./data003.xlsx")
+df = pd.read_excel("./data002.xlsx")
 print(f"数据集形状: {df.shape}")
 print("\n前5行数据:")
 print(df.head())
@@ -59,6 +31,13 @@ if df.isnull().sum().any():
 # 分离特征和目标变量
 X = df.drop(columns=['absolute_open_flow_init'])  # 替换'target'为实际目标列名
 y = df['absolute_open_flow_init']  # 替换'target'为实际目标列名
+
+
+X = feature_engineering(X)
+X = feature_selection(X, y)
+
+print(f"最终特征：{X.columns.tolist()}")
+
 
 # 3. 创建分层抽样策略（基于目标变量的分位数）
 # 这对小数据集的回归问题特别重要
@@ -98,7 +77,6 @@ print(f"\n训练集大小: {X_train.shape[0]}, 测试集大小: {X_test.shape[0]
 
 # 4. 创建数据处理管道
 pipeline = Pipeline([
-    ('feature_eng', FeatureEngineering(interaction_only=True)),
     ('scaler', StandardScaler()),
     ('model', LassoCV(alphas=np.logspace(-6, 2, 100),
                       cv=LeaveOneOut(),
@@ -108,12 +86,6 @@ pipeline = Pipeline([
 
 # 5. 训练模型
 pipeline.fit(X_train, y_train)
-
-# 获取最终模型和特征名称
-final_model = pipeline.named_steps['model']
-feature_names = pipeline.named_steps['feature_eng'].get_feature_names(X_train.columns)
-print(f"\n使用的特征 ({len(feature_names)}个):")
-print(feature_names)
 
 # 6. 训练集性能评估（交叉验证）
 print("\n=== 训练集性能评估 (留一交叉验证) ===")
@@ -144,28 +116,12 @@ print(f"MAE: {test_mae:.4f}")
 print(f"RMSE: {test_rmse:.4f}")
 print(f"R²: {test_r2:.4f}")
 
-# 8. 模型诊断
-print(f"\n最佳正则化参数(alpha): {final_model.alpha_:.6f}")
-print(f"使用的特征数: {np.sum(final_model.coef_ != 0)}/{len(feature_names)}")
-
-# 10. 特征重要性
-coef_df = pd.DataFrame({
-    'Feature': feature_names,
-    'Coefficient': final_model.coef_,
-    'Abs_Coefficient': np.abs(final_model.coef_)
-}).sort_values('Abs_Coefficient', ascending=False)
-
-
-
 
 
 # 12. 输出详细结果
 results = {
     'train_size': len(y_train),
     'test_size': len(y_test),
-    'best_alpha': final_model.alpha_,
-    'num_features': len(feature_names),
-    'non_zero_features': np.sum(final_model.coef_ != 0),
     'train_metrics': {
         'MAE': train_mae,
         'RMSE': train_rmse,
@@ -175,15 +131,12 @@ results = {
         'MAE': test_mae,
         'RMSE': test_rmse,
         'R2': test_r2
-    },
-    'feature_importance': coef_df.to_dict(orient='records')
+    }
 }
 
 print("\n=== 最终模型结果摘要 ===")
 print(f"训练集大小: {results['train_size']}")
 print(f"测试集大小: {results['test_size']}")
-print(f"最佳alpha: {results['best_alpha']:.6f}")
-print(f"特征数量: {results['num_features']} (其中{results['non_zero_features']}个非零系数)")
 print("\n训练集性能:")
 print(f"  MAE: {results['train_metrics']['MAE']:.4f}")
 print(f"  RMSE: {results['train_metrics']['RMSE']:.4f}")

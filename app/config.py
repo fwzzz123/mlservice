@@ -33,6 +33,12 @@ class Config:
     REDIS_PASSWORD = os.getenv('REDIS_PASSWORD', None)
     REDIS_DB = os.getenv('REDIS_DB', '0')
 
+    TARGET_COL = 'capacityInit'
+
+    @classmethod
+    def get_target_col(cls):
+        return cls.TARGET_COL
+
     @classmethod
     def get_redis_connection_params(cls):
         return {

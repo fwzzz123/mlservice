@@ -2,6 +2,8 @@ import numpy as np
 import pandas as pd
 # import matplotlib.pyplot as plt
 import xgboost as xgb
+from sklearn.ensemble import RandomForestRegressor
+from sklearn.feature_selection import SelectFromModel
 from sklearn.model_selection import train_test_split, GridSearchCV, KFold
 from sklearn.preprocessing import StandardScaler
 from sklearn.metrics import mean_squared_error, r2_score
@@ -11,8 +13,9 @@ from sklearn.impute import KNNImputer
 # plt.rcParams["font.family"] = ["SimHei", "WenQuanYi Micro Hei", "Heiti TC"]
 # plt.rcParams["axes.unicode_minus"] = False  # 解决负号显示问题
 
+
 # 1. 读取数据
-data = pd.read_excel("./data_0001.xlsx")
+data = pd.read_excel("./data04.xlsx")
 print("原始数据预览：")
 print(data.head())
 
@@ -38,40 +41,90 @@ if duplicate_mask.sum() > 0:
     y = y[~duplicate_mask]
 
 # 3. 特征工程
+def feature_selection(X, y, n_features=None):
+    """特征选择"""
+    if n_features is None:
+        n_features = min(5, X.shape[1])  # 默认选择10个特征或全部特征
+
+    # 使用随机森林的特征重要性进行选择
+    selector = SelectFromModel(
+        RandomForestRegressor(n_estimators=100, random_state=42),
+        max_features=n_features
+    )
+    selector.fit(X, y)
+
+    # 获取所选特征
+    selected_features = X.columns[selector.get_support()]
+    print("选择的特征:")
+    for feature in selected_features:
+        print(f"- {feature}")
+
+    # 应用特征选择
+    X_selected = selector.transform(X)
+    X_selected_df = pd.DataFrame(X_selected, columns=selected_features)
+
+    return X_selected_df
+
+
+
+
+
+def feature_engineering(X):
+    """特征工程"""
+    # 保存原始特征名
+    feature_names = X.columns.tolist()
+    X_transformed = X.copy()
+
+    # 1. 对数变换 (适用于偏斜分布)
+    for col in X.columns:
+        # 确保数据为正
+        if X[col].min() > 0:
+            X_transformed[f'log_{col}'] = np.log(X[col])
+
+    # 2. 特征平方和立方（捕捉非线性关系）
+    for col in feature_names:
+        X_transformed[f'{col}^2'] = X[col] ** 2
+
+    # 3. 特征比率（如有物理意义）
+    for i, col1 in enumerate(feature_names):
+        for col2 in feature_names[i + 1:]:
+            if col1 in X.columns and col2 in X.columns:
+                # 添加比率特征，防止除以零时用一个小的epsilon
+                X_transformed[f'{col1}/{col2}'] = X[col1] / (X[col2] + 1e-10)
+
+    # 4. 交互项（特征组合）
+    for i, col1 in enumerate(feature_names):
+        for col2 in feature_names[i + 1:]:
+            X_transformed[f'{col1}*{col2}'] = X[col1] * X[col2]
+
+    print(f"特征工程后的特征数: {X_transformed.shape[1]}")
+    return X_transformed
 # 3.1 基于相关性筛选特征
-correlations = X_imputed.corrwith(y).abs().sort_values(ascending=False)
-print("\n特征与目标变量的相关性：")
-print(correlations)
+X_imputed = feature_engineering(X_imputed)
+X_selected = feature_selection(X_imputed, y)
 
-# 保留相关性较高的特征
-high_corr_features = correlations[correlations > 0.1].index.tolist()
-X_selected = X_imputed #[high_corr_features].copy()
-print(f"\n保留的高相关性特征：{high_corr_features}")
+def remove_outliers(df, y, threshold=1.5):
+    """使用IQR方法移除目标变量的异常值"""
+    q1 = y.quantile(0.25)
+    q3 = y.quantile(0.75)
+    iqr = q3 - q1
+    lower_bound = q1 - threshold * iqr
+    upper_bound = q3 + threshold * iqr
 
-# 3.2 特征增强
-features_to_enhance = ['permeability_log', 'pressure_boundary',
-                       'c1_content', 'effective_horizontal_length', 'c2_content']
-features_to_enhance = [f for f in features_to_enhance if f in X_selected.columns]
+    mask = (y >= lower_bound) & (y <= upper_bound)
+    print(f"删除目标变量异常值：{len(y) - sum(mask)}个")
+    return df[mask], y[mask]
 
-# 创建衍生特征
-for feature in features_to_enhance:
-    if (X_selected[feature] > 0).all():
-        X_selected[f'{feature}_log'] = np.log(X_selected[feature])
-    X_selected[f'{feature}_square'] = X_selected[feature] **2
-    X_selected[f'{feature}_sqrt'] = np.sqrt(X_selected[feature].abs())
-
-# 添加特征交互项
-if len(features_to_enhance) >= 2:
-    for i in range(len(features_to_enhance)):
-        for j in range(i+1, len(features_to_enhance)):
-            f1 = features_to_enhance[i]
-            f2 = features_to_enhance[j]
-            X_selected[f'{f1}_x_{f2}'] = X_selected[f1] * X_selected[f2]
+# X_selected, y = remove_outliers(X_selected, y)
 
 # 4. 划分训练集和测试集
+scaler = StandardScaler()
 X_train, X_test, y_train, y_test = train_test_split(
     X_selected, y, test_size=0.2, random_state=42
 )
+
+X_train = scaler.fit_transform(X_train)
+X_test = scaler.transform(X_test)
 
 # 5. 初始化XGBoost回归模型（使用明确的参数避免版本问题）
 xgb_model = xgb.XGBRegressor(
@@ -82,11 +135,12 @@ xgb_model = xgb.XGBRegressor(
 
 # 6. 网格搜索调优超参数（使用明确的KFold对象避免版本兼容问题）
 param_grid = {
-    'n_estimators': [50, 100, 150, 200],
-    'max_depth': [1, 2, 3],
-    'learning_rate': [0.001, 0.01, 0.1],
+    'n_estimators': [100],
+    'max_depth': [3],
+    'learning_rate': [0.1],
     'subsample': [0.6, 0.8, 1.0],
-    'colsample_bytree': [0.2, 0.4, 0.6, 0.8, 1.0]
+    'reg_alpha': [0.1],
+    'reg_lambda': [0.1]
 }
 
 # 使用明确的交叉验证策略
@@ -116,64 +170,15 @@ test_r2 = r2_score(y_test, y_test_pred)
 train_mse = mean_squared_error(y_train, y_train_pred)
 test_mse = mean_squared_error(y_test, y_test_pred)
 
+print(f"测试集真实与预测的相差占比:\n{abs(y_test-y_test_pred)/y_test}")
+print(f"测试集真实值与训练值的平均相差占比:\n{(sum(abs(y_test-y_test_pred)/y_test)/len(y_test))}")
+# for i in range(len(y_test)):
+#     print(f"第{i+1}个数据: 真实值: {y_test[i]}, 预测值: {y_test_pred[i]}")
+res_compare = [(y_t, y_p) for y_t, y_p in zip(y_test, y_test_pred)]
+print(f"真实值与预测值的对比: {res_compare}")
+
 print(f"\n训练集R²分数: {train_r2:.4f}")
 print(f"测试集R²分数: {test_r2:.4f}")
 print(f"训练集MSE: {train_mse:.4f}")
 print(f"测试集MSE: {test_mse:.4f}")
 
-# # 9. 可视化结果
-# # 9.1 训练过程中的性能变化
-# eval_set = [(X_train, y_train), (X_test, y_test)]
-# eval_result = {}
-#
-# xgb_model = xgb.XGBRegressor(** grid_search.best_params_,
-#                              objective='reg:squarederror',
-#                              random_state=42,
-#                              use_label_encoder=False
-#                              )
-# xgb_model.fit(
-#     X_train, y_train,
-#     eval_set=eval_set,
-#     eval_metric='rmse',
-#     early_stopping_rounds=50,
-#     verbose=False,
-#     evals_result=eval_result
-# )
-#
-# plt.figure(figsize=(12, 6))
-# plt.plot(eval_result['validation_0']['rmse'], label='训练集RMSE')
-# plt.plot(eval_result['validation_1']['rmse'], label='测试集RMSE')
-# plt.title('XGBoost训练过程中RMSE的变化')
-# plt.xlabel('树的数量')
-# plt.ylabel('RMSE')
-# plt.legend()
-# plt.grid(True, linestyle='--', alpha=0.7)
-# plt.show()
-#
-# # 9.2 误差占比图
-# error_ratio = (y_test - y_test_pred) / y_test.replace(0, np.nan)
-#
-# plt.figure(figsize=(12, 6))
-# plt.plot(error_ratio.index, error_ratio, 'o-', alpha=0.7)
-# plt.axhline(y=0, color='r', linestyle='--')
-# plt.title('测试集预测值与真实值的误差占比')
-# plt.xlabel('样本索引')
-# plt.ylabel('误差占比')
-# plt.grid(True, linestyle='--', alpha=0.7)
-# plt.show()
-#
-# # 9.3 预测值与真实值对比图
-# plt.figure(figsize=(10, 6))
-# plt.scatter(y_test, y_test_pred, alpha=0.6)
-# plt.plot([y.min(), y.max()], [y.min(), y.max()], 'r--')
-# plt.title('测试集预测值 vs 真实值')
-# plt.xlabel('真实值')
-# plt.ylabel('预测值')
-# plt.grid(True, linestyle='--', alpha=0.7)
-# plt.show()
-#
-# # 9.4 特征重要性图
-# xgb.plot_importance(best_model, importance_type='weight', title='特征重要性',
-#                     xlabel='权重', ylabel='特征', figsize=(10, 8))
-# plt.tight_layout()
-# plt.show()

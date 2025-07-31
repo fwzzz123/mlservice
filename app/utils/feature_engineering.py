@@ -8,15 +8,19 @@ import scipy.spatial
 from scipy.stats import pearsonr
 from sklearn.feature_selection import mutual_info_regression
 
+from app.config import DevelopmentConfig
+
+
 def select_features_test(proto_features):
-    features = proto_features.drop(columns=['absolute_open_flow_init'])
+    target_col = DevelopmentConfig.get_target_col()
+    features = proto_features.drop(columns=[target_col])
     return features
 
 def array_to_dict(arr):
     init_importance = 0
     return {key: init_importance for key in arr}
 
-def select_features_by_CrossValidation(proto_data, target_col='absolute_open_flow_init', n_splits=9):
+def select_features_by_CrossValidation(proto_data, target_col=None, n_splits=9):
     """
     基于交叉验证的特征筛选流程
     :param df: 包含特征和标签的DataFrame
@@ -24,7 +28,8 @@ def select_features_by_CrossValidation(proto_data, target_col='absolute_open_flo
     :return: (最佳特征数量, 筛选后的特征列表)
     """
     # 分离特征和标签
-    print(proto_data)
+    target_col = DevelopmentConfig.get_target_col()
+
     X = proto_data.drop(columns=[target_col])
     y = proto_data[target_col]
     # 将特征提取出来用于后续的删除和获取
@@ -186,8 +191,6 @@ def permutation_test_mi(x, y, n_permutations=1000):
     # 计算观测互信息（需reshape为二维数组）
     x = x.to_numpy()
     y = y.to_numpy()
-    print(x)
-    print(y)
     obs_mi = normalized_mi(x.reshape(-1, 1), y)
 
 
@@ -203,7 +206,7 @@ def permutation_test_mi(x, y, n_permutations=1000):
     return obs_mi, p_value
 
 
-def select_features_by_correlation(proto_data, target_col='absolute_open_flow_init',
+def select_features_by_correlation(proto_data, target_col=None,
                                    pearson_threshold=0.3,
                                    dcor_threshold=0.2,
                                    mutual_info_threshold=0.1):
@@ -216,6 +219,8 @@ def select_features_by_correlation(proto_data, target_col='absolute_open_flow_in
     :param mutual_info_threshold: 互信息阈值
     :return: 筛选后的特征DataFrame
     """
+
+    target_col = DevelopmentConfig.get_target_col()
     # 数据预处理 - 遵循项目规范
     if proto_data.isnull().values.any():
         proto_data = proto_data.fillna(proto_data.mean())
@@ -229,22 +234,17 @@ def select_features_by_correlation(proto_data, target_col='absolute_open_flow_in
     feature_scores = []
 
 
-
+    i = 0
     # 计算各特征的相关性指标
     for col in X.columns:
+        i = i + 1
+        print(f"正在计算特征{col}的相关性指标...{i}/{len(X.columns.tolist())}")
         # 皮尔逊相关系数 (线性关系)
-
-        # print("---1-----")
         pearson_corr, pearson_p = pearsonr(X[col], y)
-        # print("---2-----")
-
         # 距离相关系数 (非线性关系)
         dcor, dcor_p = permutation_test_distance_corr(X[col], y)
-        # print("---3-----")
         # 互信息 (非线性关系)
         mi, mi_p = permutation_test_mi(X[col], y)
-        # print(f"{col}:obs_mi={mi}")
-        # print("---4-----")
 
 
         # 记录特征得分
@@ -294,93 +294,127 @@ def select_features_by_correlation(proto_data, target_col='absolute_open_flow_in
 
     return proto_data[list(selected_features)]
 
+def feature_enhancement(X):
+    """特征工程"""
+    # 保存原始特征名
+    feature_names = X.columns.tolist()
+    X_transformed = X.copy()
+
+    # 创建一个列表来存储所有新特征
+    new_features_list = []
+
+    # 1. 对数变换 (适用于偏斜分布)
+    log_features = {}
+    for col in X.columns:
+        # 确保数据为正
+        print(X[col].min())
+        if X[col].min() > 0:
+
+            log_features[f'log_{col}'] = np.log(X[col])
+
+    if log_features:
+        new_features_list.append(pd.DataFrame(log_features, index=X.index))
+
+    # 2. 特征平方和立方（捕捉非线性关系）
+    power_features = {}
+    for col in feature_names:
+        power_features[f'{col}^2'] = X[col] ** 2
+    new_features_list.append(pd.DataFrame(power_features, index=X.index))
+
+    # 3. 特征比率（如有物理意义）
+    ratio_features = {}
+    for i, col1 in enumerate(feature_names):
+        for col2 in feature_names[i + 1:]:
+            if col1 in X.columns and col2 in X.columns:
+                # 添加比率特征，防止除以零时用一个小的epsilon
+                ratio_features[f'{col1}/{col2}'] = X[col1] / (X[col2] + 1e-10)
+    if ratio_features:
+        new_features_list.append(pd.DataFrame(ratio_features, index=X.index))
+
+    # 4. 交互项（特征组合）
+    interaction_features = {}
+    for i, col1 in enumerate(feature_names):
+        for col2 in feature_names[i + 1:]:
+            interaction_features[f'{col1}*{col2}'] = X[col1] * X[col2]
+    new_features_list.append(pd.DataFrame(interaction_features, index=X.index))
+
+    # 一次性连接所有新特征
+    if new_features_list:
+        X_transformed = pd.concat([X_transformed] + new_features_list, axis=1)
+
+    print(f"特征工程后的特征数: {X_transformed.shape[1]}")
+    return X_transformed
+
+
+
 def get_db_fields_from_property(prop_list):
     """
-    将Java类中的属性名列表转换为对应的数据库字段名列表
+    根据中文属性名称列表获取对应的数据库字段名列表
+    通过调用远程API获取字段映射关系
 
-    参数:
-        prop_list: 包含Java类属性名的列表
-
-    返回:
-        list: 对应的数据库字段名列表，若属性不存在映射则返回原属性名
+    :param prop_list: 中文属性名称列表 (comment)
+    :return: 对应的数据库字段名列表 (field)
     """
-    # Java属性到数据库字段的映射关系
-    prop_to_db = {
-        # 基本信息
-        "wellId": "well_id",
-        "folderName": "folder_name",
+    import requests
 
-        # 产能与类型
-        "capacity": "absolute_open_flow",
-        "wellType": "well_type",
+    # 调用远程API获取字段映射关系
+    api_url = "https://frp-dog.com:49299/well/field-comments"
 
-        # 储层基本参数
-        "mudContent": "shale_content",
-        "k": "permeability_effective",
-        "h": "thickness",
-        "phi": "porosity",
-        "effectiveHorizontalLength": "effective_horizontal_length",
+    try:
+        response = requests.get(api_url, timeout=1000, verify=False)
+        response.raise_for_status()
+        field_mappings = response.json()
+    except Exception as e:
+        # 如果API调用失败，返回空列表或者抛出异常
+        raise Exception(f"无法从API获取字段映射关系: {str(e)}")
 
-        # 流体性质参数
-        "lambdaG": "lambda_g",
-        "lambdaW": "lambda_w",
-        "krg": "permeability_relative_gas",
-        "muG": "viscosity_gas",
-        "bG": "factor_gas_volume",
-        "fGAvg": "factor_gas_compression",
-        "cG": "factor_gas_compression_",
-        "sG": "saturation_gas",
-        "sW": "saturation_water",
-        "hydrocarbonSaturation": "hydrocarbon_saturation",
+    # 创建中文注释到字段名的映射字典
+    comment_to_field = {item['comment']: item['field'] for item in field_mappings}
+    print(comment_to_field)
 
-        # 压力相关参数
-        "pE": "pressure_boundary",
-        "pBH": "pressure_borehole",
-        "dpGdt": "dpg_dt",
-        "dSWdt": "dsw_dt",
+    # 根据传入的中文属性列表获取对应的字段名
+    result_fields = []
+    for prop in prop_list:
+        if prop in comment_to_field:
+            result_fields.append(comment_to_field[prop])
+        else:
+            # 如果找不到对应的字段，可以抛出异常或跳过
+            raise ValueError(f"未找到属性 '{prop}' 对应的数据库字段")
 
-        # 半径参数
-        "rE": "radius_border",
-        "rW": "radius_well",
-        "radiusCapillary": "radius_capillary",
+    return result_fields
 
-        # 其他参数
-        "cUnit": "c_unit",
-        "theta": "theta",
-        "temperature": "temperature",
+def get_property_from_db_fields(field_list):
+    """
+    根据数据库字段名列表获取对应的中文属性名称列表
+    通过调用远程API获取字段映射关系
 
-        # 气体成分
-        "c1Content": "c1_content",
-        "c2Content": "c2_content",
-        "c3Content": "c3_content",
-        "c4PlusContent": "c4plus_content",
-        "co2Content": "co2_content",
-        "n2Content": "n2_content",
+    :param field_list: 数据库字段名列表 (field)
+    :return: 对应的中文属性名称列表 (comment)
+    """
+    import requests
 
-        # 测井相关参数
-        "logPorosity": "porosity_log",
-        "logPermeability": "permeability_log",
-        "saturationWaterLog": "saturation_water_log",
-        "saturationGasLog": "saturation_gas_log",
-        "gamma": "gamma",
-        "density": "density",
-        "neutron": "neutron",
-        "vp": "vp",
-        "vs": "vs",
-        "deepResistance": "deep_resistance",
-        "mediumResistance": "medium_resistance",
-        "shallowResistance": "shallow_resistance",
-        "sp": "sp",
-        "caliper": "caliper",
-        "peIndex": "pe_index",
-        "permeability": "permeability",
-        "waterSaturation": "water_saturation",
-        "shaleContentLog": "shale_content_log",
-        "shaleContentExplan": "shale_content_explan",
-        "porosityExplan": "porosity_explan",
-        "waterSaturationExplan": "water_saturation_explan",
-        "permeabilityExplan": "permeability_explan"
-    }
+    # 调用远程API获取字段映射关系
+    api_url = "https://frp-dog.com:49299/well/field-comments"
 
-    # 转换输入的属性列表
-    return [prop_to_db.get(prop, prop) for prop in prop_list]
+    try:
+        response = requests.get(api_url, timeout=1000, verify=False)
+        response.raise_for_status()
+        field_mappings = response.json()
+    except Exception as e:
+        # 如果API调用失败，抛出异常
+        raise Exception(f"无法从API获取字段映射关系: {str(e)}")
+
+    # 创建字段名到中文注释的映射字典
+    field_to_comment = {item['field']: item['comment'] for item in field_mappings}
+
+    # 根据传入的字段名列表获取对应的中文属性名称
+    result_comments = []
+    for field in field_list:
+        if field in field_to_comment:
+            result_comments.append(field_to_comment[field])
+        else:
+            # 如果找不到对应的中文属性，抛出异常
+            raise ValueError(f"未找到字段 '{field}' 对应的中文属性")
+
+    return result_comments
+

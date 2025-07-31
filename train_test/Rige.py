@@ -1,18 +1,21 @@
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
+from sklearn.ensemble import RandomForestRegressor
+from sklearn.feature_selection import SelectFromModel
 from sklearn.linear_model import Ridge, RidgeCV
 from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import StandardScaler
 from sklearn.metrics import mean_squared_error, r2_score
 from sklearn.impute import KNNImputer
+from util import select_features_by_CrossValidation, select_features_by_correlation
 
 # 设置中文显示
 plt.rcParams["font.family"] = ["SimHei"]
 plt.rcParams["axes.unicode_minus"] = False  # 解决负号显示问题
 
 # 1. 读取数据
-data = pd.read_excel("./data003.xlsx")
+data = pd.read_excel("./data04.xlsx")
 print("原始数据预览：")
 print(data.head())
 
@@ -38,22 +41,6 @@ if duplicate_mask.sum() > 0:
     y = y[~duplicate_mask].copy()
 
 # 3. 特征工程（按实际开发最佳实践）
-# 3.1 基于相关性筛选核心特征（只保留有意义的特征）
-correlations = X_imputed.corrwith(y).abs().sort_values(ascending=False)
-print("\n特征与目标变量的相关性：")
-print(correlations)
-
-# 实际开发中：只保留相关性较高的特征（通常阈值0.1-0.3）
-corr_threshold = 0.1  # 可根据实际情况调整
-high_corr_features = correlations[correlations > corr_threshold].index.tolist()
-print(f"\n保留的高相关性特征（相关系数>{corr_threshold}）：{high_corr_features}")
-
-# 确保至少保留一定数量的特征
-if len(high_corr_features) < 3:
-    high_corr_features = correlations[:5].index.tolist()  # 至少保留前5个
-    print(f"调整后保留的特征：{high_corr_features}")
-
-X_selected = X_imputed[high_corr_features].copy()  # 使用copy避免后续修改警告
 
 def remove_outliers(df, y, threshold=1.5):
     """使用IQR方法移除目标变量的异常值"""
@@ -66,40 +53,75 @@ def remove_outliers(df, y, threshold=1.5):
     mask = (y >= lower_bound) & (y <= upper_bound)
     print(f"删除目标变量异常值：{len(y) - sum(mask)}个")
     return df[mask], y[mask]
-X_selected, y = remove_outliers(X_selected, y)
 
-# 3.2 特征增强（实际开发中的选择策略）
-# 只对核心特征进行增强，避免特征爆炸
-# 1. 首先确定需要增强的特征（相关性最高的前N个）
-top_features = correlations[:min(5, len(high_corr_features))].index.tolist()
-print(f"\n对核心特征进行增强：{top_features}")
 
-# 2. 实际开发中常用的特征增强方式（根据数据类型选择）
-for feature in top_features:
-    # 检查特征分布特性，选择合适的转换方式
-    feature_vals = X_selected[feature]
+def feature_selection(X, y, n_features=None):
+    """特征选择"""
+    if n_features is None:
+        n_features = min(10, X.shape[1])  # 默认选择10个特征或全部特征
 
-    # （1）平方项：适用于特征与目标可能存在二次关系
-    X_selected[f'{feature}_square'] = feature_vals **2
+    # 使用随机森林的特征重要性进行选择
+    selector = SelectFromModel(
+        RandomForestRegressor(n_estimators=100, random_state=42),
+        max_features=n_features
+    )
+    selector.fit(X, y)
 
-    # （2）对数转换：适用于右偏分布且值为正的特征
-    if (feature_vals > 0).all():
-        # 检查是否有必要（偏度较大的特征才需要）
-        if abs(feature_vals.skew()) > 0.5:
-            X_selected[f'{feature}_log'] = np.log(feature_vals)
+    # 获取所选特征
+    selected_features = X.columns[selector.get_support()]
+    print("选择的特征:")
+    for feature in selected_features:
+        print(f"- {feature}")
 
-    # （3）平方根：适用于轻度右偏分布
-    if (feature_vals.min() >= 0) and (feature_vals.skew() > 0.3):
-        X_selected[f'{feature}_sqrt'] = np.sqrt(feature_vals)
+    # 应用特征选择
+    X_selected = selector.transform(X)
+    X_selected_df = pd.DataFrame(X_selected, columns=selected_features)
 
-    # （4）交互项：只保留与目标相关性高的特征之间的交互
-    for other_feature in top_features:
-        if other_feature > feature:  # 避免重复
-            X_selected[f'{feature}_x_{other_feature}'] = feature_vals * X_selected[other_feature]
+    return X_selected_df
 
+
+
+
+
+def feature_engineering(X):
+    """特征工程"""
+    # 保存原始特征名
+    feature_names = X.columns.tolist()
+    X_transformed = X.copy()
+
+    # 1. 对数变换 (适用于偏斜分布)
+    for col in X.columns:
+        # 确保数据为正
+        if X[col].min() > 0:
+            X_transformed[f'log_{col}'] = np.log(X[col])
+
+    # 2. 特征平方和立方（捕捉非线性关系）
+    for col in feature_names:
+        X_transformed[f'{col}^2'] = X[col] ** 2
+
+    # 3. 特征比率（如有物理意义）
+    for i, col1 in enumerate(feature_names):
+        for col2 in feature_names[i + 1:]:
+            if col1 in X.columns and col2 in X.columns:
+                # 添加比率特征，防止除以零时用一个小的epsilon
+                X_transformed[f'{col1}/{col2}'] = X[col1] / (X[col2] + 1e-10)
+
+    # 4. 交互项（特征组合）
+    for i, col1 in enumerate(feature_names):
+        for col2 in feature_names[i + 1:]:
+            X_transformed[f'{col1}*{col2}'] = X[col1] * X[col2]
+
+    print(f"特征工程后的特征数: {X_transformed.shape[1]}")
+    return X_transformed
+
+X_imputed = feature_engineering(X_imputed)
+X_selected = select_features_by_correlation(pd.concat((X_imputed,  y), axis=1))
+# X_selected = select_features_by_CrossValidation(pd.concat((X_imputed,  y), axis=1))
+# X_selected = feature_selection(X_imputed, y, 20)
+# X_selected, y = remove_outliers(X_selected, y)
 # 4. 数据划分和标准化
 X_train, X_test, y_train, y_test = train_test_split(
-    X_selected, y, test_size=0.4, random_state=42, shuffle=True
+    X_selected, y, test_size=0.2, random_state=42, shuffle=True
 )
 
 # 标准化
@@ -126,6 +148,7 @@ print(f"测试集真实与预测的相差占比:\n{abs(y_test-y_test_pred)/y_tes
 print(f"测试集真实值与训练值的平均相差占比:\n{(sum(abs(y_test-y_test_pred)/y_test)/len(y_test))}")
 res_compare = [(y_t, y_p) for y_t, y_p in zip(y_test, y_test_pred)]
 print(f"真实值与预测值的对比: {res_compare}")
+print(f"准确率")
 
 train_r2 = r2_score(y_train, y_train_pred)
 test_r2 = r2_score(y_test, y_test_pred)

@@ -1,20 +1,23 @@
 import traceback
 import pandas as pd
 import pickle
+
+from app.config import DevelopmentConfig
 from app.services.data_service import save_to_redis, get_from_redis, isModelExist, get_training_data, \
     get_well_info_by_wellId
 from app.services.data_service import read_from_database, read_uploaded_file
 import json
 from app.utils import database
 from app.models.ml_models import Trainner
-from app.utils.feature_engineering import select_features_test, get_db_fields_from_property
+from app.utils.feature_engineering import select_features_test, get_db_fields_from_property, feature_enhancement, \
+    get_property_from_db_fields
 
 
 class ModelService:
     def __init__(self):
         pass
 
-    def preprocess_data(self, target_col, well_list, features_list):
+    def preprocess_data(self, target_col, well_list, features_list, initial_features):
         """
         预处理训练数据：
         1. 数据获取
@@ -26,50 +29,41 @@ class ModelService:
 
         """
         try:
-            # 数据来源于本地文件
-            # train_data_path = 'D:\\海南项目\\Code\\Server_model\\mlservice\\data\\train_test_dropInvaildFeatures.xlsx'
-            # train_data_path = "D:\\海南项目\\data\\train2.xlsx"
-            #
-            # df = read_uploaded_file(train_data_path)
-            features_list = get_db_fields_from_property(features_list)
-            df = get_well_info_by_wellId(well_list, features_list)
+            # 中文特征转化为英文
+            initial_features_transformed = get_db_fields_from_property(initial_features)
 
-            if 'well_id' in df.columns:
-                df = df.drop(columns=['well_id'])
+            df = get_well_info_by_wellId(well_list, initial_features_transformed)
 
-            if '井名' in df.columns:
-                df = df.drop(columns=['井名'])
 
-            # df = read_from_database('Well_ml')
+            if 'wellId' in df.columns:
+                df = df.drop(columns=['wellId'])
 
-            # null_counts = df.isnull().sum()
-            # print("各列空值统计:\n", null_counts)
+            for col in df.columns:
+                if not pd.api.types.is_numeric_dtype(df[col]):
+                    mean_val = pd.to_numeric(df[col], errors='coerce').mean()
+                    df[col] = pd.to_numeric(df[col], errors='coerce').fillna(mean_val)
 
-            # 筛选出有空值的列
-            # columns_with_null = null_counts[null_counts > 0].index.tolist()
-            # if columns_with_null:
-            #     print(f"以下列包含空值: {columns_with_null}")
 
-            '''
-            如果后续需要在这里进行特征筛选，需要将该段复写为一个service,根据要求进行特征赛选
-            '''
-            features = select_features_test(df)
-            # features = select_features_by_CrossValidation(df)
-            # features = select_features_by_correlation(df)
+            df = df.astype('float')
+            X = df.drop(columns=[target_col])
+            y = df[target_col]
+            # 将特征转化为中文
+            X.columns = get_property_from_db_fields(X.columns.tolist())
+            # 特征加强f
+            X_en = feature_enhancement(X)
 
             # 检查并处理非数值特征
             """
             这里作为数据处理部分
             目前数据处理方式为：将非数值类数据填充为该特征值数据集的均值。
             """
-            for col in features.columns:
-                if not pd.api.types.is_numeric_dtype(features[col]):
-                    mean_val = pd.to_numeric(features[col], errors='coerce').mean()
-                    features[col] = pd.to_numeric(features[col], errors='coerce').fillna(mean_val)
 
+
+            # 特征筛选部分的数据
+            X_en = X_en[features_list]
             # 计算归一化参数
-            feature_means = features.mean()
-            feature_stds = features.std()
+            feature_means = X_en.mean()
+            feature_stds = X_en.std()
 
             # 处理零方差列
             zero_std_cols = feature_stds[feature_stds == 0].index
@@ -78,16 +72,16 @@ class ModelService:
                 feature_stds[zero_std_cols] = 1
 
             # 归一化处理
-            normalized_features = (features - feature_means) / feature_stds
+            normalized_features = (X_en - feature_means) / feature_stds
 
             X = normalized_features.astype(float).values
 
-            y = df[target_col].astype(float).values
+            y = y.astype(float).values
 
             return {
                 'X': X,
                 'y': y,
-                'feature_columns': features.columns,
+                'feature_columns': X_en.columns,
                 'target_column': target_col,
                 'normalization_params': {
                     'means': feature_means.to_dict(),
@@ -95,11 +89,9 @@ class ModelService:
                 }
             }
         except Exception as e:
-            # 显示报错路径
-
             raise ValueError(f"Data preprocessing failed: {str(e)}")
 
-    def save_model_to_db(self, model, model_name, feature_columns, target_column, metrics=None,  created_by=None, description=None, X=None, y=None, model_type=None, normalization_params=None):
+    def save_model_to_db(self, model, model_name, feature_columns, target_column, metrics=None,  created_by=None, description=None, X=None, y=None, model_type=None, normalization_params=None, initial_features=None):
         """将模型保存到PostgreSQL数据库"""
         try:
             # 连接数据库
@@ -135,7 +127,8 @@ class ModelService:
                 "feature_columns": list(feature_columns),
                 "target_column": target_column,
                 "num_samples": len(X) if X is not None else 0,
-                "normalization_params": normalization_params
+                "normalization_params": normalization_params,
+                "initial_features": initial_features
             }
             model_name = model_name
 
@@ -216,13 +209,12 @@ class ModelService:
                 except Exception as e:
                     print(f"Error closing connection: {str(e)}")
 
-    def train_model(self, model_name, is_train_by_self, model_params=None, is_use_grid=0, well_list=None, features_list=None):
+    def train_model(self, model_name, is_train_by_self, model_params=None, is_use_grid=0, well_list=None, features_list=None, initial_features=None):
         """训练模型并保存"""
         try:
             # 这里数据处理，会直接返回特征，标签，特征列和标签名称
-
-            # X, y, feature_col, target_col = self.preprocess_data(target_col='AOF')
-            result_preprocess = self.preprocess_data(target_col='absolute_open_flow_init', well_list=well_list, features_list=features_list)
+            target_col = DevelopmentConfig.get_target_col()
+            result_preprocess = self.preprocess_data(target_col=target_col, well_list=well_list, features_list=features_list, initial_features=initial_features)
             X = result_preprocess['X']
             y = result_preprocess['y']
             feature_col, target_col = result_preprocess['feature_columns'], result_preprocess['target_column']
@@ -254,7 +246,8 @@ class ModelService:
                 'description': f"模型{model_name}训练结果",
                 'X': dataFrame_X.to_dict(),
                 'y': dataFrame_y.to_dict(),
-                'normalization_params': normalization_params
+                'normalization_params': normalization_params,
+                'initial_features': initial_features
             }
 
             token = save_to_redis(save_data)
@@ -405,7 +398,8 @@ class ModelService:
                 X=X,
                 y=y,
                 model_type=model_type,
-                normalization_params=data['normalization_params']
+                normalization_params=data['normalization_params'],
+                initial_features=data['initial_features']
             )
 
             return {

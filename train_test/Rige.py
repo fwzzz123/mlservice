@@ -115,8 +115,8 @@ def feature_engineering(X):
     return X_transformed
 
 X_imputed = feature_engineering(X_imputed)
-X_selected = select_features_by_correlation(pd.concat((X_imputed,  y), axis=1))
-# X_selected = select_features_by_CrossValidation(pd.concat((X_imputed,  y), axis=1))
+# X_selected = select_features_by_correlation(pd.concat((X_imputed,  y), axis=1))
+X_selected = select_features_by_CrossValidation(pd.concat((X_imputed,  y), axis=1))
 # X_selected = feature_selection(X_imputed, y, 20)
 # X_selected, y = remove_outliers(X_selected, y)
 # 4. 数据划分和标准化

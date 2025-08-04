@@ -11,6 +11,7 @@ import json
 from io import BytesIO
 
 from app.utils.feature_engineering import get_property_from_db_fields, get_db_fields_from_property, feature_enhancement
+from app.utils.tool import is_subset
 
 
 class PredictionService:
@@ -42,8 +43,6 @@ class PredictionService:
             test_result = cursor.fetchone()
             print(f"测试查询成功: {test_result}")
 
-            # 查询最新版本的模型
-            # 使用更安全的参数化查询
             # 使用"""直接创建sql语句，无需sql.SQL语句，后者甚至会报错，内容是访问了空指针
             query = """
             SELECT model_binary, train_data_info 
@@ -327,3 +326,12 @@ class PredictionService:
                 except Exception as e:
                     print(f"关闭数据库连接时出错: {str(e)}")
 
+
+def get_model_list_by_features(origin_data, feature_list):
+    res = []
+
+    for key in origin_data.keys():
+        print(f"key:{key}, vale:{origin_data[key]}")
+        if is_subset(origin_data[key], feature_list):
+            res.append(key)
+    return res

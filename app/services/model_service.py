@@ -29,39 +29,38 @@ class ModelService:
 
         """
         try:
-            # 中文特征转化为英文
+            # 中文特征转化为英文（因为提供的api返回的数据的特征名称是中文的） 虽然转过去转过来 但是也是无奈之举
             initial_features_transformed = get_db_fields_from_property(initial_features)
 
+            # 通提供的java api返回的数据，获取对应的数据库字段
             df = get_well_info_by_wellId(well_list, initial_features_transformed)
 
-
+            # 需要删除数据库中非数值列 如果还有别的需要 处理
             if 'wellId' in df.columns:
                 df = df.drop(columns=['wellId'])
 
+            # 检查并处理非数值特征
+
+            # java api返回的数据是json格式，value全是字符串
+            df = df.astype('float')
+            # 为了以防万一 我这里也进行了空值处理
             for col in df.columns:
                 if not pd.api.types.is_numeric_dtype(df[col]):
                     mean_val = pd.to_numeric(df[col], errors='coerce').mean()
                     df[col] = pd.to_numeric(df[col], errors='coerce').fillna(mean_val)
 
-
-            df = df.astype('float')
             X = df.drop(columns=[target_col])
             y = df[target_col]
+
             # 将特征转化为中文
             X.columns = get_property_from_db_fields(X.columns.tolist())
             # 特征加强f
             X_en = feature_enhancement(X)
 
-            # 检查并处理非数值特征
-            """
-            这里作为数据处理部分
-            目前数据处理方式为：将非数值类数据填充为该特征值数据集的均值。
-            """
-
-
             # 特征筛选部分的数据
             X_en = X_en[features_list]
-            # 计算归一化参数
+
+            # 计算归一化参数 使用的归一化方法是均值和方差
             feature_means = X_en.mean()
             feature_stds = X_en.std()
 
@@ -75,7 +74,6 @@ class ModelService:
             normalized_features = (X_en - feature_means) / feature_stds
 
             X = normalized_features.astype(float).values
-
             y = y.astype(float).values
 
             return {
@@ -160,39 +158,6 @@ class ModelService:
                 json.dumps(train_data_info)  # 训练数据信息
             ])
 
-            # # 插入训练数据
-            # insert_sql = """
-            # INSERT INTO training_data (
-            #     model_name,
-            #     Pressure_Squared, Gas_Recovery_Index,
-            #     Stratigraphic_Coefficients, Effective_Thickness,
-            #     Logging_Permeability, Well_Test_Permeability,
-            #     Formation_Pressure, AOF
-            # ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
-            # """
-            #
-            # # 拼接X和y=>把y加到X的最后一列
-            # df = pd.concat([X, y], axis=1)
-            # print(f"打印模型保存中的数据DataFrame：\n {df}")
-            #
-            # # 批量插入数据
-            # data_to_insert = []
-            # for _, row in df.iterrows():
-            #     data_to_insert.append([
-            #         model_name,
-            #         row.get('Pressure_Squared'),
-            #         row.get('Gas_Recovery_Index'),
-            #         row.get('Stratigraphic_Coefficients'),
-            #         row.get('Effective_Thickness'),
-            #         row.get('Logging_Permeability'),
-            #         row.get('Well_Test_Permeability'),
-            #         row.get('Formation_Pressure'),
-            #         row.get('AOF')
-            #     ])
-            #
-            # # 使用executemany批量插入提高性能
-            # cursor.executemany(insert_sql, data_to_insert)
-
             conn.commit()
             print("提交成功")
             return True
@@ -212,14 +177,17 @@ class ModelService:
     def train_model(self, model_name, is_train_by_self, model_params=None, is_use_grid=0, well_list=None, features_list=None, initial_features=None):
         """训练模型并保存"""
         try:
-            # 这里数据处理，会直接返回特征，标签，特征列和标签名称
+            # 获取我们的标签 这是一共全局变量 如果后续需要修改标签 可以在config里面去全局修改
             target_col = DevelopmentConfig.get_target_col()
+
+            # 数据处理 包含了数据获取、特征工程、数据处理、数据归一化
             result_preprocess = self.preprocess_data(target_col=target_col, well_list=well_list, features_list=features_list, initial_features=initial_features)
             X = result_preprocess['X']
             y = result_preprocess['y']
+
+            # 记录特征列和标签
             feature_col, target_col = result_preprocess['feature_columns'], result_preprocess['target_column']
             normalization_params = result_preprocess['normalization_params']
-            # print(X)
 
             trainner = Trainner(X, y, model_name, model_params, is_use_grid)
             # 这里选择判断模型
@@ -295,6 +263,7 @@ class ModelService:
                 cursor.close()
                 conn.close()
 
+    # 该方案并未采用
     def retrain_model(self, model_name, new_data_path):
         """重新训练模型"""
         try:
@@ -370,6 +339,7 @@ class ModelService:
         except Exception as e:
             raise ValueError(f"Retraining failed: {str(e)}")
 
+    # 把模型保存
     def confirm_save_model(self, token: str, model_type='RandomForest') -> dict:
         """从Redis获取数据并保存到正式数据库"""
         try:

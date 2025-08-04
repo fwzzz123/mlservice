@@ -11,8 +11,8 @@ import os
 from app.config import Config, DevelopmentConfig
 import logging
 import traceback
-from app.services.data_service import isModelExist, get_well_info_by_wellId
-from app.services.data_service import delete_model
+from app.services.data_service import isModelExist, get_well_info_by_wellId, delete_model_database
+from app.services.data_service import delete_model_database
 from app.utils.feature_engineering import select_features_by_correlation, select_features_by_CrossValidation, \
     get_db_fields_from_property, get_property_from_db_fields, feature_enhancement, select_features_test
 
@@ -53,8 +53,9 @@ def train_model():
             if not isinstance(data['initial_features'], list):
                 return AppResponse.JsonResponse.error(msg="initial_features参数必须是列表"), 400
 
+        # 这里判断用户选择自己训练还是系统训练模型
         if data['is_train_by_self'] == 1:
-            # 验证嵌套JSON结构
+            # 验证嵌套JSON结构 如果自己训练则一定要有传入的model_params参数
             if 'model_params' not in data or not isinstance(data['model_params'], dict):
                 return AppResponse.JsonResponse.error(msg="缺少或格式错误的model_params参数"), 400
             # 调用服务层处理
@@ -67,7 +68,7 @@ def train_model():
                 initial_features=data['initial_features']
             )
         else:
-            # 调用服务层处理
+            # 如果系统自己训练 则需要传入是否使用网格搜索
             if 'is_use_grid' not in data:
                 return AppResponse.JsonResponse.error(msg="缺少或格式错误的is_use_grid参数"), 400
             result = model_service.train_model(
@@ -145,7 +146,7 @@ def delete_model():
         if not isModelExist(model_name=model_name):
             return AppResponse.JsonResponse.error(msg=f"模型{model_name}不存在"), 400
 
-        result = delete_model(model_name)
+        result = delete_model_database(model_name)
 
         if result:
             return AppResponse.JsonResponse.success(msg=f"模型{model_name}删除成功")

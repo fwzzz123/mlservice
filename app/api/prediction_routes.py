@@ -4,9 +4,10 @@ from flask import Blueprint, request, jsonify
 from werkzeug.utils import secure_filename
 import os
 
-from app.services.data_service import isModelExist, model_list, get_model_training_data, get_model_metadata
+from app.services.data_service import isModelExist, model_list, get_model_training_data, get_model_metadata, \
+    get_all_models_and_features
 from app.response import AppResponse
-from app.services.prediction_service import PredictionService
+from app.services.prediction_service import PredictionService, get_model_list_by_features
 from app.config import Config
 import logging
 from flask import make_response
@@ -75,7 +76,6 @@ def getTrainFeatures():
         print(traceback.format_exc())
         return AppResponse.JsonResponse.error(status="error", msg="服务内部问题:获取训练特征失败"), 500
 
-
 @bp.route('/exportPrediction', methods=['POST'])
 def export_prediction():
     """导出预测结果API"""
@@ -118,7 +118,6 @@ def get_model_list():
         print(traceback.format_exc())
         return AppResponse.JsonResponse.error(status="error", msg="服务内部问题"), 500
 
-
 @bp.route('/getModelDetails', methods=['POST'])
 def get_model_details():
     try:
@@ -152,5 +151,16 @@ def get_model_details():
         logging.error(f"请求处理失败: {str(e)}")
         return AppResponse.JsonResponse.error(status="error", msg="服务内部问题"), 500
 
-
+@bp.route('/getModelListByFeatures', methods=['POST'])
+def get_model_list_by_data():
+    try:
+        data = request.get_json()
+        feature_list = list(data.get('feature_list'))
+        origin_data = get_all_models_and_features()
+        result = get_model_list_by_features(origin_data, feature_list)
+        return AppResponse.JsonResponse.success(status="success", msg="获取模型列表成功", data=result)
+    except Exception as e:
+        print(traceback.format_exc())
+        logging.error(f"获取模型列表失败: {str(e)}")
+        return AppResponse.JsonResponse.error(status="error", msg="服务内部问题"), 500
 

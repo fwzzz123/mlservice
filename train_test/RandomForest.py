@@ -7,7 +7,7 @@ from sklearn.metrics import mean_squared_error, r2_score
 from sklearn.impute import KNNImputer
 from sklearn.preprocessing import StandardScaler
 
-from app.utils.feature_engineering import select_features_by_correlation
+from util import select_features_by_correlation
 
 # 1. 读取数据
 data = pd.read_excel("./data04.xlsx")
@@ -102,8 +102,9 @@ def feature_engineering(X):
 from util import select_features_by_CrossValidation
 
 X_imputed = feature_engineering(X)
-X_selected = select_features_by_CrossValidation(pd.concat((X_imputed,  y), axis=1))
-# X_selected = select_features_by_correlation(pd.concat((X_imputed,  y), axis=1))
+# X_selected = X_imputed
+# X_selected = select_features_by_CrossValidation(pd.concat((X_imputed,  y), axis=1))
+X_selected = select_features_by_correlation(pd.concat((X_imputed,  y), axis=1))
 
 # 基于相关性筛选特征
 # correlations = X_imputed.corrwith(y).abs().sort_values(ascending=False)

@@ -164,7 +164,7 @@ def model_list():
     except Exception as e:
         raise ValueError(f"Failed to get model list: {str(e)}")
 
-def delete_model(model_name):
+def delete_model_database(model_name):
     """删除模型
     Args:
         model_name: 模型名称
@@ -302,6 +302,29 @@ def get_well_info_by_wellId(well_list: list, feature_cols: list)->pd.DataFrame:
     except Exception as e:
         raise ValueError(f"Failed to get well info: {str(e)}")
 
+# 获取所有的模型名称和对应的特诊列表
+def get_all_models_and_features() -> dict:
+    """获取所有的模型名称和对应的特征列表
+
+    Returns:
+        dict: 模型名称和特征列表的字典
+    """
+    try:
+        conn = kingbase_connection()
+        cursor = conn.cursor()
+
+        cursor.execute("""
+            SELECT model_name, train_data_info
+            FROM ml_models
+        """)
+        data = cursor.fetchall()
+        res = {}
+        # initial_features
+        for model_name, feature_list in data:
+            res[model_name] = feature_list["initial_features"]
+        return res
+    except Exception as e:
+        raise ValueError(f"Failed to get all models and features: {str(e)}")
 
 # Redis数据部分
 def save_to_redis(data: dict, expire_hours: int = 24) -> str:

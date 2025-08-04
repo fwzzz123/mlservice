@@ -294,6 +294,9 @@ def select_features_by_correlation(proto_data, target_col=None,
 
     return proto_data[list(selected_features)]
 
+
+
+
 def feature_enhancement(X):
     """特征工程"""
     # 保存原始特征名
@@ -344,7 +347,6 @@ def feature_enhancement(X):
 
     print(f"特征工程后的特征数: {X_transformed.shape[1]}")
     return X_transformed
-
 
 
 def get_db_fields_from_property(prop_list):
